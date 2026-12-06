@@ -1,0 +1,159 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Cinzel', serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #080611;
+    background-image:
+      radial-gradient(ellipse 68% 55% at 46% 42%, rgba(139, 92, 246, 0.19), transparent 68%),
+      radial-gradient(ellipse 46% 38% at 50% 45%, rgba(217, 70, 239, 0.11), transparent 62%),
+      radial-gradient(ellipse 55% 45% at 88% 85%, rgba(16, 185, 129, 0.1), transparent 65%),
+      radial-gradient(ellipse 50% 45% at 12% 88%, rgba(236, 72, 153, 0.11), transparent 65%),
+      linear-gradient(180deg, #0b0816 0%, #110c21 50%, #090612 100%);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+/* Tactile dark-velvet tabletop mat with subtle woven neoprene texture + vignette */
+.tabletop-mat {
+  background-color: rgba(14, 10, 27, 0.86);
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(168, 85, 247, 0.14) 0%, rgba(14, 10, 27, 0.35) 55%, rgba(6, 4, 12, 0.88) 100%),
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.014) 0px,
+      rgba(255, 255, 255, 0.014) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.012) 0px,
+      rgba(255, 255, 255, 0.012) 1px,
+      transparent 1px,
+      transparent 5px
+    );
+  box-shadow:
+    inset 0 0 60px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 18px 40px rgba(0, 0, 0, 0.6);
+}
+
+/* Chunky 3D tabletop die styling */
+.tabletop-die {
+  box-shadow:
+    inset 0 2px 2px rgba(255, 255, 255, 0.45),
+    inset 0 -3px 4px rgba(0, 0, 0, 0.38),
+    0 4px 0 rgba(0, 0, 0, 0.55),
+    0 7px 14px rgba(0, 0, 0, 0.55);
+}
+
+.tabletop-die-cursed {
+  box-shadow:
+    inset 0 2px 3px rgba(244, 63, 94, 0.35),
+    inset 0 -3px 5px rgba(0, 0, 0, 0.75),
+    0 4px 0 rgba(45, 8, 35, 0.9),
+    0 0 16px rgba(192, 38, 211, 0.5);
+}
+
+/* Tactile physical card elevation */
+.card-elevation {
+  box-shadow:
+    0 8px 20px -4px rgba(0, 0, 0, 0.7),
+    0 2px 6px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Custom slim arcane scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 12, 28, 0.6);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(168, 85, 247, 0.4);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(192, 132, 252, 0.65);
+}
+
+@keyframes arcanePulse {
+  0%, 100% {
+    filter: drop-shadow(0 0 6px rgba(236, 72, 153, 0.75));
+  }
+  50% {
+    filter: drop-shadow(0 0 18px rgba(236, 72, 153, 1));
+  }
+}
+
+.animate-arcane-pulse {
+  animation: arcanePulse 1.5s ease-in-out infinite;
+}
+
+@keyframes emberFloat {
+  0% {
+    transform: translateY(0px) translateX(0px) scale(0.8);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.65;
+  }
+  82% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translateY(-90px) translateX(18px) scale(1.15);
+    opacity: 0;
+  }
+}
+
+.animate-ember {
+  animation: emberFloat var(--ember-dur, 9s) ease-in-out infinite;
+  animation-delay: var(--ember-delay, 0s);
+}
+
+@keyframes boardShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-4px, 2px, 0); }
+  40% { transform: translate3d(4px, -2px, 0); }
+  60% { transform: translate3d(-3px, -1px, 0); }
+  80% { transform: translate3d(2px, 1px, 0); }
+}
+
+.animate-board-shake {
+  animation: boardShake 0.34s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+@keyframes cursedPulse {
+  0%, 100% {
+    box-shadow:
+      inset 0 2px 3px rgba(244, 63, 94, 0.35),
+      inset 0 -3px 5px rgba(0, 0, 0, 0.75),
+      0 4px 0 rgba(45, 8, 35, 0.9),
+      0 0 10px rgba(192, 38, 211, 0.45);
+  }
+  50% {
+    box-shadow:
+      inset 0 2px 4px rgba(244, 63, 94, 0.55),
+      inset 0 -3px 5px rgba(0, 0, 0, 0.75),
+      0 4px 0 rgba(45, 8, 35, 0.9),
+      0 0 22px rgba(236, 72, 153, 0.85);
+  }
+}
+
+.animate-cursed-pulse {
+  animation: cursedPulse 1.8s ease-in-out infinite;
+}

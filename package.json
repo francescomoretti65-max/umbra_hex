@@ -1,0 +1,21 @@
+{
+  "name": "umbra-hex",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "packageManager": "pnpm@10.0.0",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @umbra-hex/server --filter @umbra-hex/client dev",
+    "start": "node --input-type=module -e \"process.env.NODE_ENV = process.env.NODE_ENV || 'production'; await import('./packages/server/dist/index.js');\"",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "build": "pnpm -r build",
+    "dev:server": "pnpm --filter @umbra-hex/server dev",
+    "dev:client": "pnpm --filter @umbra-hex/client dev"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild"]
+  }
+}
