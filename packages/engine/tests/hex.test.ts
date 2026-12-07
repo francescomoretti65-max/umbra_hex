@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getActiveHexTiles,
   getAdjacentHexIds,
   getHexIdsInRange,
   HEX_TILES,
@@ -8,8 +9,9 @@ import {
 } from '../src/hex.js';
 
 describe('Axial Hex Geometry', () => {
-  it('defines exactly 7 tiles with Runa Antica at center (0,0)', () => {
-    expect(HEX_TILES).toHaveLength(7);
+  it('defines 7 Base tiles (and 11 total with expansions) with Runa Antica at center (0,0)', () => {
+    expect(getActiveHexTiles([])).toHaveLength(7);
+    expect(HEX_TILES).toHaveLength(11);
     const center = HEX_TILES.find((t) => t.id === 'RUNA_ANTICA');
     expect(center?.coord).toEqual({ q: 0, r: 0 });
   });

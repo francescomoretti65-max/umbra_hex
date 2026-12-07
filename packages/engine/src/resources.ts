@@ -65,13 +65,17 @@ export function rollDieFace(
   };
 }
 
-export function rollInitialDice(rngState: number): {
+export function rollInitialDice(
+  rngState: number,
+  diceCount = INITIAL_DICE_COLORS.length,
+): {
   readonly items: PoolItem[];
   readonly nextRngState: number;
 } {
   const items: PoolItem[] = [];
   let current = rngState;
-  for (let i = 0; i < INITIAL_DICE_COLORS.length; i++) {
+  const count = Math.max(0, Math.min(INITIAL_DICE_COLORS.length, diceCount));
+  for (let i = 0; i < count; i++) {
     const color = INITIAL_DICE_COLORS[i]!;
     const rolled = rollDieFace(color, current);
     current = rolled.nextRngState;
@@ -101,6 +105,32 @@ export function isOrb(resource: ResourceType): boolean {
   );
 }
 
+export function gemToSameColorOrb(resource: ResourceType): ResourceType | null {
+  switch (resource) {
+    case 'RED_GEM':
+      return 'RED_ORB';
+    case 'BLUE_GEM':
+      return 'BLUE_ORB';
+    case 'PURPLE_GEM':
+      return 'PURPLE_ORB';
+    default:
+      return null;
+  }
+}
+
+export function orbToSameColorGem(resource: ResourceType): ResourceType | null {
+  switch (resource) {
+    case 'RED_ORB':
+      return 'RED_GEM';
+    case 'BLUE_ORB':
+      return 'BLUE_GEM';
+    case 'PURPLE_ORB':
+      return 'PURPLE_GEM';
+    default:
+      return null;
+  }
+}
+
 export function canResourceSatisfy(
   resource: ResourceType,
   requirement: CostResourceKind,
@@ -120,15 +150,15 @@ export function canResourceSatisfy(
       return isOrb(resource);
     case 'SHADOW_FRAGMENT':
       return resource === 'SHADOW_FRAGMENT';
+    case 'CURSED_CRYSTAL':
+      return resource === 'CURSED_CRYSTAL';
   }
 }
 
 export interface PaymentSolution {
   readonly ok: true;
   readonly spentItemIds: readonly string[];
-  /** True if at least one RED_GEM requirement was satisfied, OR an ANY_GEM was paid with RED_GEM/PURPLE_GEM. */
   readonly spentRedGem: boolean;
-  /** True if at least one BLUE_GEM requirement was satisfied, OR an ANY_GEM was paid with BLUE_GEM/PURPLE_GEM. */
   readonly spentBlueGem: boolean;
 }
 
@@ -144,6 +174,7 @@ export type PaymentResult = PaymentSolution | PaymentFailure;
  */
 function expandCostSlots(cost: ResourceCost): CostResourceKind[] {
   const order: readonly CostResourceKind[] = [
+    'CURSED_CRYSTAL',
     'SHADOW_FRAGMENT',
     'RED_GEM',
     'BLUE_GEM',
@@ -191,7 +222,6 @@ function computeSpentGemFlags(
       } else if (item.resource === 'BLUE_GEM') {
         spentBlueGem = true;
       } else if (item.resource === 'PURPLE_GEM') {
-        // Purple gem counts as red or blue; flag both so color bonuses work cleanly.
         spentRedGem = true;
         spentBlueGem = true;
       }
@@ -299,19 +329,4 @@ export function removePoolItems(
 ): PoolItem[] {
   const toRemove = new Set(idsToRemove);
   return pool.filter((item) => !toRemove.has(item.id));
-}
-
-export function getConvertedResourceForFalena(
-  resource: ResourceType,
-): ResourceType | null {
-  switch (resource) {
-    case 'RED_ORB':
-      return 'RED_GEM';
-    case 'BLUE_ORB':
-      return 'BLUE_GEM';
-    case 'PURPLE_ORB':
-      return 'PURPLE_GEM';
-    default:
-      return null;
-  }
 }

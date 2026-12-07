@@ -29,7 +29,7 @@ describe('Strict Fog-of-War Projection', () => {
               ...p,
               hexId: 'LAGUNA_BOLLA',
               spellBook: [
-                { instanceId: 'p2-ctr', cardId: 'CTR_SCUDO_RIFLETTENTE' },
+                { instanceId: 'p2-ctr', cardId: 'CTR_API_OVUNQUE' },
               ],
             },
       ),
@@ -50,7 +50,7 @@ describe('Strict Fog-of-War Projection', () => {
     // Neither view contains raw decks or rngState
     const serializedP1 = JSON.stringify(p1View);
     expect(serializedP1).not.toContain('rngState');
-    expect(serializedP1).not.toContain('CTR_SCUDO_RIFLETTENTE');
+    expect(serializedP1).not.toContain('CTR_API_OVUNQUE');
 
     // P1 sees own Counterspell, masks P2's Counterspell
     const p1OwnCtr = p1View.players[0]!.spellBook.find((c) => c.instanceId === 'p1-ctr');
@@ -73,7 +73,7 @@ describe('Strict Fog-of-War Projection', () => {
     expect(p2OwnCtr).toEqual({
       hidden: false,
       instanceId: 'p2-ctr',
-      cardId: 'CTR_SCUDO_RIFLETTENTE',
+      cardId: 'CTR_API_OVUNQUE',
     });
     expect(p2SeesP1Ctr).toEqual({
       hidden: true,

@@ -7,7 +7,6 @@ import {
   COUNTERSPELL_COLLECT_COST,
   getCardDef,
   HEX_BY_ID,
-  HEX_TILES,
   hexIdDistance,
   isHexInRange,
 } from '@umbra-hex/engine';
@@ -16,7 +15,7 @@ import type {
   HexId,
   RangePattern,
 } from '@umbra-hex/engine';
-import { EyeOff, Flame, Heart, Shield, Sparkles } from 'lucide-react';
+import { EyeOff, Flame, Heart, Shield, Snowflake, Sparkles } from 'lucide-react';
 import type { FloatingPopupVfx, SpellBeamVfx } from '../hooks/useTabletopVfx';
 import { CardView } from './CardView';
 import { HexBiomeArtwork } from './HexArtwork';
@@ -34,6 +33,7 @@ export interface HexBoardProps {
   onHexClick: (hexId: HexId) => void;
   onMarketCardClick: (hexId: HexId) => void;
   onCounterspellDeckClick: () => void;
+  onInspectOpponent?: (playerId: string) => void;
 }
 
 const HEX_RADIUS = 68;
@@ -57,6 +57,10 @@ const HEX_GRADIENTS: Record<HexId, [string, string]> = {
   PICCHI_DAUTUNNO: ['#9a3412', '#261006'],
   BOSCO_DEI_ROVI: ['#4c1d95', '#120724'],
   CAVERNA_DI_CRISTALLO: ['#831843', '#1e0721'],
+  GHIACCIAIO_DESOLATO: ['#075985', '#082f49'],
+  TEMPIO_FLUTTUANTE: ['#3730a3', '#1e1b4b'],
+  PRATI_INFUOCATI: ['#9a3412', '#450a0a'],
+  BAIA_DI_CIOTTOLI: ['#57534e', '#1c1917'],
 };
 
 function getPawnOffsets(count: number, idx: number): { dx: number; dy: number } {
@@ -72,13 +76,20 @@ function getPawnOffsets(count: number, idx: number): { dx: number; dy: number } 
     ];
     return tri[idx]!;
   }
-  const quad = [
-    { dx: -22, dy: -14 },
-    { dx: 22, dy: -14 },
-    { dx: -22, dy: 14 },
-    { dx: 22, dy: 14 },
-  ];
-  return quad[idx] ?? { dx: 0, dy: 0 };
+  if (count === 4) {
+    const quad = [
+      { dx: -22, dy: -14 },
+      { dx: 22, dy: -14 },
+      { dx: -22, dy: 14 },
+      { dx: 22, dy: 14 },
+    ];
+    return quad[idx] ?? { dx: 0, dy: 0 };
+  }
+  const angle = (Math.PI * 2 * idx) / count - Math.PI / 2;
+  return {
+    dx: Math.round(Math.cos(angle) * 26),
+    dy: Math.round(Math.sin(angle) * 22),
+  };
 }
 
 export function HexBoard({
@@ -93,6 +104,7 @@ export function HexBoard({
   onHexClick,
   onMarketCardClick,
   onCounterspellDeckClick,
+  onInspectOpponent,
 }: HexBoardProps) {
   const [hoveredHex, setHoveredHex] = useState<HexId | null>(null);
   const [zoomMarketCard, setZoomMarketCard] = useState<{
@@ -106,7 +118,9 @@ export function HexBoard({
   const maxTravelSteps = self?.companion?.cardId === 'COMP_TOPO_SAETTA' ? 2 : 1;
 
   const canTravelTo = (hexId: HexId): boolean => {
-    if (!travelMode || !self || !isMyTurn || state.turn.actionPoints < 1) return false;
+    if (!travelMode || !self || !isMyTurn || state.turn.actionPoints < 1 || self.frozen) {
+      return false;
+    }
     const d = hexIdDistance(self.hexId, hexId);
     return d >= 1 && d <= maxTravelSteps;
   };
@@ -121,16 +135,35 @@ export function HexBoard({
     return false;
   };
 
-  const leftHexes: Exclude<HexId, 'RUNA_ANTICA'>[] = [
-    'BOSCO_DEI_ROVI',
-    'DESERTO_POLVEROSO',
-    'PICCHI_DAUTUNNO',
-  ];
-  const rightHexes: Exclude<HexId, 'RUNA_ANTICA'>[] = [
-    'CAVERNA_DI_CRISTALLO',
-    'VULCANO_SOTTERRANEO',
-    'LAGUNA_BOLLA',
-  ];
+  const activeTiles = state.activeHexIds.map((id) => HEX_BY_ID[id]);
+
+  // Compute dynamic SVG viewBox so 7, 9, and 11-hex boards stay centered & crisp
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const tile of activeTiles) {
+    const { x, y } = axialToPixel(tile.coord, HEX_RADIUS + 3);
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const padX = HEX_RADIUS + 20;
+  const padY = HEX_RADIUS + 20;
+  const svgViewBox = `${Math.round(minX - padX)} ${Math.round(minY - padY)} ${Math.round(
+    maxX - minX + padX * 2,
+  )} ${Math.round(maxY - minY + padY * 2)}`;
+
+  const outerHexes = state.activeHexIds.filter(
+    (id): id is Exclude<HexId, 'RUNA_ANTICA'> => id !== 'RUNA_ANTICA',
+  );
+  const leftHexes = outerHexes
+    .filter((id) => axialToPixel(HEX_BY_ID[id].coord, 1).x <= 0.01)
+    .sort((a, b) => axialToPixel(HEX_BY_ID[a].coord, 1).y - axialToPixel(HEX_BY_ID[b].coord, 1).y);
+  const rightHexes = outerHexes
+    .filter((id) => axialToPixel(HEX_BY_ID[id].coord, 1).x > 0.01)
+    .sort((a, b) => axialToPixel(HEX_BY_ID[a].coord, 1).y - axialToPixel(HEX_BY_ID[b].coord, 1).y);
 
   const renderOuterCardSlot = (
     hexId: Exclude<HexId, 'RUNA_ANTICA'>,
@@ -271,19 +304,25 @@ export function HexBoard({
         )}
       </AnimatePresence>
 
-      {/* Main Horizontal Arena: Left Market + Center SVG 7-Hex + Right Market */}
+      {/* Main Horizontal Arena: Left Market + Center Dynamic SVG Hex Board + Right Market */}
       <div className="flex items-center justify-center gap-2 xl:gap-3 w-full flex-1 min-h-0 overflow-hidden">
         {/* Left Market Column */}
-        <div className="flex flex-col justify-center gap-1 shrink-0">
+        <div
+          className={`flex flex-col gap-1 shrink-0 max-h-full ${
+            leftHexes.length > 3 ? 'justify-start overflow-y-auto pr-0.5 py-0.5' : 'justify-center'
+          }`}
+        >
           {leftHexes.map((hexId) => renderOuterCardSlot(hexId, 'left'))}
         </div>
 
-        {/* Center Pointy-Top SVG Hex Flower */}
+        {/* Center Pointy-Top SVG Hex Board (7 / 9 / 11 hexes) */}
         <div className="relative flex-1 h-full min-h-0 flex items-center justify-center">
           <svg
-            viewBox="-215 -195 430 390"
+            viewBox={svgViewBox}
             preserveAspectRatio="xMidYMid meet"
-            className="w-full h-full max-w-[475px] max-h-full"
+            className={`w-full h-full max-h-full ${
+              activeTiles.length > 7 ? 'max-w-[660px]' : 'max-w-[475px]'
+            }`}
           >
             <defs>
               <filter id="hex-drop-shadow" x="-18%" y="-18%" width="136%" height="140%">
@@ -292,7 +331,7 @@ export function HexBoard({
               <filter id="pawn-shadow" x="-30%" y="-30%" width="160%" height="170%">
                 <feDropShadow dx="0" dy="4" stdDeviation="2.5" floodColor="#000000" floodOpacity="0.8" />
               </filter>
-              {HEX_TILES.map((tile) => {
+              {activeTiles.map((tile) => {
                 const { x, y } = axialToPixel(tile.coord, HEX_RADIUS + 3);
                 const [c1, c2] = HEX_GRADIENTS[tile.id];
                 return (
@@ -309,8 +348,8 @@ export function HexBoard({
               })}
             </defs>
 
-            {/* Layer 1: Beveled 7-Hex Biome Tiles */}
-            {HEX_TILES.map((tile) => {
+            {/* Layer 1: Beveled Hex Biome Tiles */}
+            {activeTiles.map((tile) => {
               const { x, y } = axialToPixel(tile.coord, HEX_RADIUS + 3);
               const pts = getHexPolygonPoints(x, y, HEX_RADIUS);
               const innerPts = getHexPolygonPoints(x, y, HEX_RADIUS - 4.5);
@@ -322,6 +361,7 @@ export function HexBoard({
                 selectableTargetHexes !== null && selectableTargetHexes.includes(tile.id);
               const isSelfHere = self?.hexId === tile.id && !self.eliminated;
               const isHovered = hoveredHex === tile.id;
+              const scorchCharges = state.scorchedHexes[tile.id] ?? 0;
 
               let strokeColor = tile.themeColor;
               let strokeWidth = isSelfHere ? 3.5 : 2.2;
@@ -449,7 +489,41 @@ export function HexBoard({
                         -1 Danno
                       </text>
                     )}
+                    {tile.id === 'GHIACCIAIO_DESOLATO' && (
+                      <text textAnchor="middle" className="fill-sky-300 text-[8px] font-extrabold">
+                        Rilancia 1×
+                      </text>
+                    )}
+                    {tile.id === 'TEMPIO_FLUTTUANTE' && (
+                      <text textAnchor="middle" className="fill-indigo-300 text-[8px] font-extrabold">
+                        Sconto Racc.
+                      </text>
+                    )}
+                    {tile.id === 'PRATI_INFUOCATI' && (
+                      <text textAnchor="middle" className="fill-orange-300 text-[8px] font-extrabold">
+                        +1 Danno
+                      </text>
+                    )}
+                    {tile.id === 'BAIA_DI_CIOTTOLI' && (
+                      <text textAnchor="middle" className="fill-stone-300 text-[8px] font-extrabold">
+                        Fortifica
+                      </text>
+                    )}
                   </g>
+
+                  {/* Scorched Hex Token Badge */}
+                  {scorchCharges > 0 && (
+                    <g transform={`translate(${x + 36}, ${y - 26})`} className="pointer-events-none">
+                      <circle r="11" fill="#7c2d12" stroke="#fb923c" strokeWidth="1.6" />
+                      <text
+                        y="3.5"
+                        textAnchor="middle"
+                        className="fill-amber-200 text-[9px] font-black"
+                      >
+                        🔥{scorchCharges}
+                      </text>
+                    </g>
+                  )}
                 </g>
               );
             })}
@@ -472,6 +546,11 @@ export function HexBoard({
                 const isShadow = p.form === 'SHADOW';
                 const avatarSize = coOccupants.length >= 2 ? 28 : 36;
                 const halfAv = avatarSize / 2;
+                const isTargetingMode = travelMode || selectableTargetHexes !== null;
+                const canInspectPawn =
+                  !isTargetingMode &&
+                  Boolean(onInspectOpponent) &&
+                  p.id !== selfPlayerId;
 
                 return (
                   <motion.g
@@ -480,8 +559,19 @@ export function HexBoard({
                     animate={{ x: px, y: py }}
                     transition={{ type: 'spring', stiffness: 260, damping: 22 }}
                     filter="url(#pawn-shadow)"
-                    className="pointer-events-none"
+                    className={canInspectPawn ? 'cursor-pointer' : 'pointer-events-none'}
+                    onClick={
+                      canInspectPawn
+                        ? (e) => {
+                            e.stopPropagation();
+                            onInspectOpponent?.(p.id);
+                          }
+                        : undefined
+                    }
                   >
+                    {canInspectPawn && (
+                      <title>{`Clicca per ispezionare l'inventario di ${p.name}`}</title>
+                    )}
                     {/* Shadow Form pulsing dark violet aura */}
                     {isShadow && (
                       <circle
@@ -531,6 +621,44 @@ export function HexBoard({
                         />
                       </div>
                     </foreignObject>
+                    {/* Frozen icy ring */}
+                    {p.frozen && (
+                      <circle
+                        cx={0}
+                        cy={0}
+                        r={halfAv + 3}
+                        fill="#38bdf8"
+                        fillOpacity="0.22"
+                        stroke="#7dd3fc"
+                        strokeWidth="2"
+                      />
+                    )}
+                    {/* Status pills (Frozen / Stunned / Fortified) */}
+                    {(p.frozen || p.stunned || p.fortifyCharges > 0) && (
+                      <g transform={`translate(${halfAv - 2}, ${-halfAv + 2})`}>
+                        <rect
+                          x={-10}
+                          y={-7}
+                          width={24}
+                          height={12}
+                          rx={5}
+                          fill="#090711"
+                          fillOpacity="0.92"
+                          stroke={p.frozen ? '#38bdf8' : p.stunned ? '#facc15' : '#fb923c'}
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={2}
+                          y={2}
+                          textAnchor="middle"
+                          className="fill-white text-[7.5px] font-extrabold"
+                        >
+                          {p.frozen ? '❄️' : ''}
+                          {p.stunned ? '⚡' : ''}
+                          {p.fortifyCharges > 0 ? `🛡️${p.fortifyCharges}` : ''}
+                        </text>
+                      </g>
+                    )}
                     <rect
                       x={-24}
                       y={halfAv + 0.5}
@@ -639,7 +767,11 @@ export function HexBoard({
         </div>
 
         {/* Right Market Column */}
-        <div className="flex flex-col justify-center gap-1 shrink-0">
+        <div
+          className={`flex flex-col gap-1 shrink-0 max-h-full ${
+            rightHexes.length > 3 ? 'justify-start overflow-y-auto pr-0.5 py-0.5' : 'justify-center'
+          }`}
+        >
           {rightHexes.map((hexId) => renderOuterCardSlot(hexId, 'right'))}
         </div>
       </div>
@@ -652,18 +784,26 @@ export function HexBoard({
         />
         <div className="flex items-center gap-1 shrink-0 font-display font-bold text-white">
           {activeHexInfo.id === 'RUNA_ANTICA' && <Heart className="w-3.5 h-3.5 text-emerald-400" />}
-          {activeHexInfo.id === 'VULCANO_SOTTERRANEO' && <Flame className="w-3.5 h-3.5 text-fuchsia-400" />}
-          {(activeHexInfo.id === 'PICCHI_DAUTUNNO' || activeHexInfo.id === 'CAVERNA_DI_CRISTALLO') && (
+          {(activeHexInfo.id === 'VULCANO_SOTTERRANEO' || activeHexInfo.id === 'PRATI_INFUOCATI') && (
+            <Flame className="w-3.5 h-3.5 text-fuchsia-400" />
+          )}
+          {activeHexInfo.id === 'GHIACCIAIO_DESOLATO' && (
+            <Snowflake className="w-3.5 h-3.5 text-cyan-300" />
+          )}
+          {(activeHexInfo.id === 'PICCHI_DAUTUNNO' ||
+            activeHexInfo.id === 'CAVERNA_DI_CRISTALLO' ||
+            activeHexInfo.id === 'BAIA_DI_CIOTTOLI') && (
             <Shield className="w-3.5 h-3.5 text-amber-400" />
           )}
           {(activeHexInfo.id === 'DESERTO_POLVEROSO' ||
             activeHexInfo.id === 'LAGUNA_BOLLA' ||
-            activeHexInfo.id === 'BOSCO_DEI_ROVI') && (
+            activeHexInfo.id === 'BOSCO_DEI_ROVI' ||
+            activeHexInfo.id === 'TEMPIO_FLUTTUANTE') && (
             <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
           )}
           {activeHexInfo.name}:
         </div>
-        <span className="text-slate-300">{activeHexInfo.description}</span>
+        <span className="text-slate-300 truncate">{activeHexInfo.description}</span>
       </div>
     </div>
   );

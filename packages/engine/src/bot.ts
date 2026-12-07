@@ -11,13 +11,11 @@ import {
 import {
   getAdjacentHexIds,
   HEX_BY_ID,
-  HEX_TILES,
   hexIdDistance,
   isHexInRange,
 } from './hex.js';
 import {
   canAffordCost,
-  getConvertedResourceForFalena,
   isGem,
   isOrb,
 } from './resources.js';
@@ -40,39 +38,35 @@ function getOwnedVisibleCards(player: ProjectedPlayerState) {
 
 function estimateEffectiveSpellDamage(
   state: ClientGameState,
-  attacker: ProjectedPlayerState,
   defender: ProjectedPlayerState,
   spell: AttackSpellCardDef,
   baseDamage: number,
-  tierIndex: number,
 ): number {
   if (spell.zeroDamageVsShadowForm && defender.form === 'SHADOW') {
     return 0;
   }
-  if (defender.hexId === 'PICCHI_DAUTUNNO') {
-    const occupants = state.players.filter(
-      (p) => !p.eliminated && p.hexId === 'PICCHI_DAUTUNNO',
-    );
-    if (occupants.length === 1) {
-      return 0;
-    }
-  }
-  const tier = spell.tiers[tierIndex]!;
   let dmg = baseDamage;
-  if (
-    attacker.companion?.cardId === 'COMP_VOLPE_ARDENTE' &&
-    (tier.cost.RED_GEM ?? 0) > 0
-  ) {
-    dmg += 1;
+  if (spell.doubleDamageVsShadowForm && defender.form === 'SHADOW') {
+    dmg *= 2;
   }
-  if (
-    attacker.companion?.cardId === 'COMP_LONTRA_GLACIALE' &&
-    (tier.cost.BLUE_GEM ?? 0) > 0
-  ) {
-    dmg += 1;
-  }
-  if (defender.hexId === 'CAVERNA_DI_CRISTALLO' && dmg > 1) {
-    dmg -= 1;
+  if (!spell.unreduceable) {
+    if (defender.hexId === 'PICCHI_DAUTUNNO') {
+      const occupants = state.players.filter(
+        (p) => !p.eliminated && p.hexId === 'PICCHI_DAUTUNNO',
+      );
+      if (occupants.length === 1) {
+        return 0;
+      }
+    }
+    if (defender.hexId === 'CAVERNA_DI_CRISTALLO' && dmg > 1) {
+      dmg -= 1;
+    }
+    if (defender.companion?.cardId === 'COMP_PANDA_PROTETTIVO' && dmg > 1) {
+      dmg -= 1;
+    }
+    if (defender.fortifyCharges > 0 && dmg > 0) {
+      dmg -= 1;
+    }
   }
   return Math.max(0, dmg);
 }
@@ -88,23 +82,7 @@ function chooseCounterspellResponse(
 
   const attacker = state.players.find((p) => p.id === pending.attackerId);
   const spellDef = getCardDef(pending.spellCardId) as AttackSpellCardDef;
-
-  // Estimate incoming damage before Counterspell
-  let incoming = pending.baseDamage;
-  if (spellDef.zeroDamageVsShadowForm && bot.form === 'SHADOW') {
-    incoming = 0;
-  }
-  if (bot.hexId === 'PICCHI_DAUTUNNO') {
-    const occupants = state.players.filter(
-      (p) => !p.eliminated && p.hexId === 'PICCHI_DAUTUNNO',
-    );
-    if (occupants.length === 1) {
-      incoming = 0;
-    }
-  }
-  if (bot.hexId === 'CAVERNA_DI_CRISTALLO' && incoming > 1) {
-    incoming -= 1;
-  }
+  const incoming = estimateEffectiveSpellDamage(state, bot, spellDef, pending.baseDamage);
 
   if (incoming <= 0) {
     return { type: 'RESPOND_COUNTERSPELL', counterspellInstanceId: null };
@@ -114,49 +92,67 @@ function chooseCounterspellResponse(
     pending.eligibleCounterspellInstanceIds.includes(c.instanceId),
   );
 
-  // 1. Check Passo d'Ombra dodge
-  const passo = eligibleCards.find((c) => c.cardId === 'CTR_PASSO_DOMBRA');
-  if (passo && attacker) {
-    const adjHexes = getAdjacentHexIds(bot.hexId);
-    const dodgingHex = adjHexes.find((hexId) =>
-      pending.targetMode === 'SINGLE_OPPONENT'
-        ? !isHexInRange(attacker.hexId, hexId, spellDef.range)
-        : hexId !== pending.targetHexId,
-    );
-    if (dodgingHex && (incoming >= 2 || incoming >= bot.hp)) {
+  // 1. Cupola Protettiva (0 DMG; save for lethal or >= 4 DMG)
+  const cupola = eligibleCards.find((c) => c.cardId === 'CTR_CUPOLA_PROTETTIVA');
+  if (cupola && !spellDef.unreduceable && (incoming >= bot.hp || incoming >= 4)) {
+    return { type: 'RESPOND_COUNTERSPELL', counterspellInstanceId: cupola.instanceId };
+  }
+
+  // 2. Scudo Appuntito (-2 DMG)
+  const scudo = eligibleCards.find((c) => c.cardId === 'CTR_SCUDO_APPUNTITO');
+  if (scudo && !spellDef.unreduceable && (incoming >= 2 || incoming >= bot.hp)) {
+    return { type: 'RESPOND_COUNTERSPELL', counterspellInstanceId: scudo.instanceId };
+  }
+
+  // 3. Api Ovunque (3 recoil DMG)
+  const api = eligibleCards.find((c) => c.cardId === 'CTR_API_OVUNQUE');
+  if (api && attacker && (attacker.hp <= 3 || incoming < bot.hp)) {
+    return { type: 'RESPOND_COUNTERSPELL', counterspellInstanceId: api.instanceId };
+  }
+
+  // 4. Expansion defensive/status counterspells
+  const sfasamento = eligibleCards.find((c) => c.cardId === 'CTR_SFASAMENTO');
+  if (sfasamento && incoming >= 2) {
+    return { type: 'RESPOND_COUNTERSPELL', counterspellInstanceId: sfasamento.instanceId };
+  }
+
+  const healing = eligibleCards.find(
+    (c) => c.cardId === 'CTR_VIBRAZIONI_POSITIVE' || c.cardId === 'CTR_FIAMMA_CURATIVA',
+  );
+  if (healing && bot.hp < bot.maxHp && incoming < bot.hp) {
+    return { type: 'RESPOND_COUNTERSPELL', counterspellInstanceId: healing.instanceId };
+  }
+
+  const reactive = eligibleCards.find(
+    (c) =>
+      c.cardId === 'CTR_PUGNI_GELIDI' ||
+      c.cardId === 'CTR_ONDE_FOLGORANTI' ||
+      c.cardId === 'CTR_VARCO_ARCANO' ||
+      c.cardId === 'CTR_SCUDO_TERMICO' ||
+      c.cardId === 'CTR_FURTO_CONOSCENZA',
+  );
+  if (reactive && incoming >= 2) {
+    return { type: 'RESPOND_COUNTERSPELL', counterspellInstanceId: reactive.instanceId };
+  }
+
+  // 5. Fuga! (move to adjacent active hex if surviving)
+  const fuga = eligibleCards.find((c) => c.cardId === 'CTR_FUGA');
+  if (fuga && incoming < bot.hp && attacker) {
+    const adjHexes = getAdjacentHexIds(bot.hexId, state.activeHexIds);
+    const bestEscape =
+      adjHexes.find((h) => hexIdDistance(attacker.hexId, h) >= 2 && !state.scorchedHexes[h]) ??
+      adjHexes[0];
+    if (bestEscape) {
       return {
         type: 'RESPOND_COUNTERSPELL',
-        counterspellInstanceId: passo.instanceId,
-        destinationHexId: dodgingHex,
+        counterspellInstanceId: fuga.instanceId,
+        destinationHexId: bestEscape,
       };
     }
   }
 
-  // 2. Scudo Riflettente (great value: -2 DMG and +2 recoil)
-  const scudo = eligibleCards.find((c) => c.cardId === 'CTR_SCUDO_RIFLETTENTE');
-  if (scudo && (incoming >= 2 || incoming >= bot.hp || (attacker && attacker.hp <= 2))) {
-    return {
-      type: 'RESPOND_COUNTERSPELL',
-      counterspellInstanceId: scudo.instanceId,
-    };
-  }
-
-  // 3. Cupola Protettiva (-2 DMG)
-  const cupola = eligibleCards.find((c) => c.cardId === 'CTR_CUPOLA_PROTETTIVA');
-  if (cupola && (incoming >= 2 || incoming >= bot.hp)) {
-    return {
-      type: 'RESPOND_COUNTERSPELL',
-      counterspellInstanceId: cupola.instanceId,
-    };
-  }
-
-  // 4. Risucchio Esagonale (+1 Shadow Energy & -1 DMG)
-  const risucchio = eligibleCards.find((c) => c.cardId === 'CTR_RISUCCHIO_ESAGONALE');
-  if (risucchio && incoming >= 1) {
-    return {
-      type: 'RESPOND_COUNTERSPELL',
-      counterspellInstanceId: risucchio.instanceId,
-    };
+  if (cupola && !spellDef.unreduceable && incoming >= 2) {
+    return { type: 'RESPOND_COUNTERSPELL', counterspellInstanceId: cupola.instanceId };
   }
 
   return { type: 'RESPOND_COUNTERSPELL', counterspellInstanceId: null };
@@ -167,39 +163,48 @@ function chooseCompanionFromPortal(
   bot: ProjectedPlayerState,
 ): GameAction {
   const owned = getOwnedVisibleCards(bot);
-  const hasRedAttacks = owned.some((c) => {
-    const d = getCardDef(c.cardId);
-    return (
-      d.kind === 'ATTACK_SPELL' &&
-      d.tiers.some((t) => (t.cost.RED_GEM ?? 0) > 0)
-    );
-  });
-  const hasBlueAttacks = owned.some((c) => {
-    const d = getCardDef(c.cardId);
-    return (
-      d.kind === 'ATTACK_SPELL' &&
-      d.tiers.some((t) => (t.cost.BLUE_GEM ?? 0) > 0)
-    );
-  });
+  const hasConversions = owned.some(
+    (c) => getCardDef(c.cardId).kind === 'CONVERSION_SPELL',
+  );
 
   const scoreCompanion = (id: CompanionId): number => {
     switch (id) {
-      case 'COMP_CERVO_FOLGORANTE':
-        return 5.0;
-      case 'COMP_TOPO_SAETTA':
-        return 4.5;
       case 'COMP_IDRA_REPENTINA':
+        return 5.6;
+      case 'COMP_CERVO_FOLGORANTE':
+        return 5.2;
+      case 'COMP_PANDA_PROTETTIVO':
+        return bot.hp <= 10 ? 5.5 : 4.6;
+      case 'COMP_TOPO_SAETTA':
+        return 4.8;
+      case 'COMP_RICCIO_SPINOSO':
+        return 4.5;
+      case 'COMP_RAPTOR_BRACE':
+        return 4.6;
+      case 'COMP_GRANCHIO_SPECCHIO':
+        return 4.3;
+      case 'COMP_SCIMMIA_MASCHERATA':
         return 4.2;
-      case 'COMP_VOLPE_ARDENTE':
-        return hasRedAttacks ? 5.2 : 2.5;
-      case 'COMP_LONTRA_GLACIALE':
-        return hasBlueAttacks ? 5.2 : 2.5;
-      case 'COMP_FALENA_DEL_VUOTO':
+      case 'COMP_TARTARUGA_FRANTUMANTE':
+        return 4.1;
+      case 'COMP_PROCIONE_MALEDETTO':
+        return 4.0;
+      case 'COMP_TORO_CARBONIZZATO':
+        return 4.0;
+      case 'COMP_ALCHIMISTA_SQUAMATO':
+        return 3.9;
+      case 'COMP_GUARITORE_ABISSALE':
         return 3.8;
-      case 'COMP_GUFO_DOMBRA':
-        return 3.2;
-      case 'COMP_TARTARUGA_DI_FERRO':
-        return bot.hp <= 8 ? 5.5 : 2.8;
+      case 'COMP_MOSTRO_PALUDE':
+        return 3.7;
+      case 'COMP_POLPO_OCCULTO':
+        return 3.6;
+      case 'COMP_CRICETO_RACCOLTO':
+        return 3.5;
+      case 'COMP_FURETTO_PREDATORE':
+        return 3.4;
+      case 'COMP_CORVO_CURATIVO':
+        return hasConversions ? 4.4 : 2.8;
     }
   };
 
@@ -267,24 +272,18 @@ function findBestAttackAction(
       if (!canAffordCost(state.turn.resourcePool, tier.cost)) {
         continue;
       }
+      const cursedSpendBonus = (tier.cost.CURSED_CRYSTAL ?? 0) * 2.5;
+      const scorchBonus = tier.scorchTargetHex ? 3.0 : 0;
 
       if (def.targetMode === 'SINGLE_OPPONENT') {
         for (const opp of opponents) {
-          if (!isHexInRange(originHexId, opp.hexId, def.range)) {
-            continue;
-          }
-          const effDmg = estimateEffectiveSpellDamage(
-            state,
-            bot,
-            opp,
-            def,
-            tier.damage,
-            tierIndex,
-          );
-          if (effDmg <= 0) continue;
+          if (!isHexInRange(originHexId, opp.hexId, def.range)) continue;
+          const effDmg = estimateEffectiveSpellDamage(state, opp, def, tier.damage);
+          if (effDmg <= 0 && !def.applyStatus) continue;
           const lethalBonus = effDmg >= opp.hp ? 50 : 0;
           const lowHpBonus = (18 - opp.hp) * 0.25;
-          const score = effDmg * 3 + lethalBonus + lowHpBonus;
+          const statusBonus = def.applyStatus ? 2.5 : 0;
+          const score = effDmg * 3 + lethalBonus + lowHpBonus + cursedSpendBonus + statusBonus;
           if (!best || score > best.score) {
             best = {
               score,
@@ -297,29 +296,20 @@ function findBestAttackAction(
             };
           }
         }
-      } else {
-        for (const tile of HEX_TILES) {
-          if (!isHexInRange(originHexId, tile.id, def.range)) {
-            continue;
-          }
-          const enemiesOnHex = opponents.filter((o) => o.hexId === tile.id);
+      } else if (def.targetMode === 'HEX_TILE') {
+        for (const hexId of state.activeHexIds) {
+          if (!isHexInRange(originHexId, hexId, def.range)) continue;
+          const enemiesOnHex = opponents.filter((o) => o.hexId === hexId);
           if (enemiesOnHex.length === 0) continue;
           let totalDmg = 0;
           let lethalBonus = 0;
           for (const opp of enemiesOnHex) {
-            const effDmg = estimateEffectiveSpellDamage(
-              state,
-              bot,
-              opp,
-              def,
-              tier.damage,
-              tierIndex,
-            );
+            const effDmg = estimateEffectiveSpellDamage(state, opp, def, tier.damage);
             totalDmg += effDmg;
             if (effDmg >= opp.hp && effDmg > 0) lethalBonus += 50;
           }
-          if (totalDmg <= 0) continue;
-          const score = totalDmg * 3.2 + lethalBonus;
+          if (totalDmg <= 0 && !tier.scorchTargetHex) continue;
+          const score = totalDmg * 3.2 + lethalBonus + cursedSpendBonus + scorchBonus;
           if (!best || score > best.score) {
             best = {
               score,
@@ -327,10 +317,46 @@ function findBestAttackAction(
                 type: 'CAST_ATTACK_SPELL',
                 spellInstanceId: card.instanceId,
                 tierIndex,
-                targetHexId: tile.id,
+                targetHexId: hexId,
               },
             };
           }
+        }
+      } else {
+        const maxTargets = tier.maxTargets ?? 1;
+        const hexScores: { hexId: HexId; score: number }[] = [];
+        for (const hexId of state.activeHexIds) {
+          if (!isHexInRange(originHexId, hexId, def.range)) continue;
+          const enemiesOnHex = opponents.filter((o) => o.hexId === hexId);
+          if (enemiesOnHex.length === 0) continue;
+          let totalDmg = 0;
+          let lethalBonus = 0;
+          for (const opp of enemiesOnHex) {
+            const effDmg =
+              estimateEffectiveSpellDamage(state, opp, def, tier.damage) +
+              (tier.scorchTargetHex ? 1 : 0);
+            totalDmg += effDmg;
+            if (effDmg >= opp.hp && effDmg > 0) lethalBonus += 50;
+          }
+          if (totalDmg > 0) {
+            hexScores.push({ hexId, score: totalDmg * 3.2 + lethalBonus + scorchBonus });
+          }
+        }
+        if (hexScores.length === 0) continue;
+        if (hexScores.length < maxTargets && tierIndex > 0) continue;
+        hexScores.sort((a, b) => b.score - a.score);
+        const picked = hexScores.slice(0, maxTargets);
+        const totalScore = picked.reduce((s, h) => s + h.score, 0);
+        if (!best || totalScore > best.score) {
+          best = {
+            score: totalScore,
+            action: {
+              type: 'CAST_ATTACK_SPELL',
+              spellInstanceId: card.instanceId,
+              tierIndex,
+              targetHexIds: picked.map((p) => p.hexId),
+            },
+          };
         }
       }
     }
@@ -372,10 +398,7 @@ function findCollectActionAtHex(
     if (isFull) {
       const discardId = findLowestDiscard(score);
       if (!discardId) return null;
-      return {
-        score,
-        action: { type: 'COLLECT', discardInstanceId: discardId },
-      };
+      return { score, action: { type: 'COLLECT', discardInstanceId: discardId } };
     }
     return { score, action: { type: 'COLLECT' } };
   }
@@ -387,16 +410,13 @@ function findCollectActionAtHex(
 
   let sacrificeId: string | undefined;
   if (def.kind === 'ATTACK_SPELL' || def.kind === 'CONVERSION_SPELL') {
-    if (!canAffordCost(state.turn.resourcePool, def.collectCost)) {
-      return null;
-    }
+    if (!canAffordCost(state.turn.resourcePool, def.collectCost)) return null;
     if (def.sacrificeSpellLevel !== undefined) {
       const candidates = owned.filter((c) => {
         const d = getCardDef(c.cardId);
         return isSpellCardDef(d) && d.level === def.sacrificeSpellLevel;
       });
       if (candidates.length === 0) return null;
-      // Sacrifice the lowest-value spell of that level (prefer sacrificing Conversion over Attack if equal)
       candidates.sort(
         (a, b) => scoreCardForBook(a.cardId, owned) - scoreCardForBook(b.cardId, owned),
       );
@@ -408,10 +428,7 @@ function findCollectActionAtHex(
   if (isFull && !sacrificeId) {
     const discardId = findLowestDiscard(cardScore - 0.5);
     if (!discardId) return null;
-    return {
-      score: cardScore,
-      action: { type: 'COLLECT', discardInstanceId: discardId },
-    };
+    return { score: cardScore, action: { type: 'COLLECT', discardInstanceId: discardId } };
   }
 
   return {
@@ -420,6 +437,32 @@ function findCollectActionAtHex(
       type: 'COLLECT',
       ...(sacrificeId ? { sacrificeSpellInstanceId: sacrificeId } : {}),
     },
+  };
+}
+
+function buildProtectAction(
+  state: ClientGameState,
+  bot: ProjectedPlayerState,
+  firstCursedId: string,
+): GameAction {
+  const hasOcto = bot.companion?.cardId === 'COMP_POLPO_OCCULTO';
+  const hasSwamp = bot.companion?.cardId === 'COMP_MOSTRO_PALUDE';
+  let targetHexId: HexId | undefined;
+  if (hasOcto) {
+    const opponents = state.players.filter((p) => !p.eliminated && p.id !== bot.id);
+    let bestCount = 0;
+    for (const adj of getAdjacentHexIds(bot.hexId, state.activeHexIds)) {
+      const count = opponents.filter((o) => o.hexId === adj).length;
+      if (count > bestCount) {
+        bestCount = count;
+        targetHexId = adj;
+      }
+    }
+  }
+  return {
+    type: 'PROTECT',
+    ...(hasSwamp ? { removeAllCursed: true } : { poolItemId: firstCursedId }),
+    ...(targetHexId ? { targetHexId } : {}),
   };
 }
 
@@ -456,17 +499,43 @@ function choosePhase2Action(
     if (bot.characterId === 'HAZE') {
       let bestHex: HexId | null = null;
       let bestCount = 0;
-      for (const tile of HEX_TILES) {
-        if (!isHexInRange(bot.hexId, tile.id, 'R0_1')) continue;
-        const count = opponents.filter((o) => o.hexId === tile.id).length;
+      for (const hexId of state.activeHexIds) {
+        if (!isHexInRange(bot.hexId, hexId, 'R0_1')) continue;
+        const count = opponents.filter((o) => o.hexId === hexId).length;
         if (count > bestCount) {
           bestCount = count;
-          bestHex = tile.id;
+          bestHex = hexId;
         }
       }
       if (bestHex) {
         return { type: 'USE_SHADOW_ABILITY', targetHexId: bestHex };
       }
+    }
+    if (bot.characterId === 'FROST') {
+      const adj = getAdjacentHexIds(bot.hexId, state.activeHexIds);
+      const targetHex = adj.find((h) =>
+        opponents.some((o) => o.hexId === h && !o.frozen),
+      );
+      if (targetHex) {
+        return { type: 'USE_SHADOW_ABILITY', targetHexId: targetHex };
+      }
+    }
+    if (bot.characterId === 'TALON') {
+      const hasSameHexOpp = opponents.some((o) => o.hexId === bot.hexId && !o.stunned);
+      if (hasSameHexOpp) {
+        return { type: 'USE_SHADOW_ABILITY' };
+      }
+    }
+    if (bot.characterId === 'ASHE') {
+      const adj = getAdjacentHexIds(bot.hexId, state.activeHexIds);
+      const targetHex =
+        adj.find((h) => opponents.some((o) => o.hexId === h)) ?? adj[0];
+      if (targetHex) {
+        return { type: 'USE_SHADOW_ABILITY', targetHexId: targetHex };
+      }
+    }
+    if (bot.characterId === 'DREAD' && bot.fortifyCharges === 0) {
+      return { type: 'USE_SHADOW_ABILITY' };
     }
   }
 
@@ -482,77 +551,31 @@ function choosePhase2Action(
     }
   }
 
-  // 3. Free Companion Abilities (Gufo, Falena, Idra)
-  if (
-    bot.companion?.cardId === 'COMP_GUFO_DOMBRA' &&
-    state.turn.gufoFreeRerollAvailable
-  ) {
-    const rerollable = state.turn.resourcePool.find(
-      (i) =>
-        i.source === 'DIE' &&
-        i.resource !== 'CURSED_CRYSTAL' &&
-        i.resource !== 'SHADOW_FRAGMENT' &&
-        !isGem(i.resource),
-    );
-    if (rerollable) {
-      return {
-        type: 'USE_COMPANION_ABILITY',
-        ability: 'GUFO_REROLL',
-        poolItemId: rerollable.id,
-      };
-    }
-  }
-
-  if (
-    bot.companion?.cardId === 'COMP_FALENA_DEL_VUOTO' &&
-    !state.turn.falenaUsedThisTurn &&
-    state.turn.actionPoints >= 1
-  ) {
-    const hasAttackSpells = owned.some((c) => getCardDef(c.cardId).kind === 'ATTACK_SPELL');
-    const orb = state.turn.resourcePool.find(
-      (i) => getConvertedResourceForFalena(i.resource) !== null,
-    );
-    if (hasAttackSpells && orb) {
-      return {
-        type: 'USE_COMPANION_ABILITY',
-        ability: 'FALENA_CONVERT',
-        poolItemId: orb.id,
-      };
-    }
-  }
-
-  if (
-    bot.companion?.cardId === 'COMP_IDRA_REPENTINA' &&
-    !state.turn.idraUsedThisTurn &&
-    state.turn.actionPoints === 0
-  ) {
-    const orb = state.turn.resourcePool.find((i) => isOrb(i.resource));
-    if (orb) {
-      return {
-        type: 'USE_COMPANION_ABILITY',
-        ability: 'IDRA_GAIN_AP',
-        poolItemId: orb.id,
-      };
-    }
-  }
-
-  // If 0 AP remaining, end Phase 2
   if (state.turn.actionPoints <= 0) {
     return { type: 'END_PHASE_2' };
   }
 
-  // 4. Cast an Attack Spell if we have a good target right now
+  // 3. Cast an Attack Spell if we have a good target right now
   const attackNow = findBestAttackAction(state, bot, bot.hexId);
   if (attackNow && attackNow.score > 0) {
     return attackNow.action;
   }
 
-  // 5. Cast Maledizione del Vuoto or Duplicazione della Gemma if useful
+  // 4. Cast useful Conversion Spells
+  const hasRaven = bot.companion?.cardId === 'COMP_CORVO_CURATIVO';
   for (const card of owned) {
     if (state.turn.castCardInstanceIdsThisTurn.includes(card.instanceId)) continue;
     const def = getCardDef(card.cardId);
     if (def.kind !== 'CONVERSION_SPELL') continue;
     const convDef = def as ConversionSpellCardDef;
+
+    const canRavenHeal = (consumedIds: string[], producesOrb: boolean): boolean => {
+      if (!hasRaven || bot.hp >= bot.maxHp) return false;
+      const otherOrb = state.turn.resourcePool.some(
+        (i) => !consumedIds.includes(i.id) && isOrb(i.resource),
+      );
+      return otherOrb || producesOrb;
+    };
 
     if (convDef.conversionKind === 'CURSED_TO_GEM') {
       const crystal = state.turn.resourcePool.find((i) => i.resource === 'CURSED_CRYSTAL');
@@ -562,6 +585,7 @@ function choosePhase2Action(
           spellInstanceId: card.instanceId,
           sourcePoolItemId: crystal.id,
           targetResource: 'RED_GEM',
+          ...(canRavenHeal([crystal.id], false) ? { ravenSpendOrb: true } : {}),
         };
       }
     } else if (convDef.conversionKind === 'DUPLICATE_GEM' && state.turn.actionPoints >= 2) {
@@ -571,102 +595,155 @@ function choosePhase2Action(
           type: 'CAST_CONVERSION_SPELL',
           spellInstanceId: card.instanceId,
           sourcePoolItemId: gem.id,
+          ...(canRavenHeal([gem.id], false) ? { ravenSpendOrb: true } : {}),
+        };
+      }
+    } else if (convDef.conversionKind === 'ORB_TO_GEM' && state.turn.actionPoints >= 2) {
+      const hasAttacks = owned.some((c) => getCardDef(c.cardId).kind === 'ATTACK_SPELL');
+      const orb = state.turn.resourcePool.find((i) => isOrb(i.resource));
+      if (hasAttacks && orb) {
+        return {
+          type: 'CAST_CONVERSION_SPELL',
+          spellInstanceId: card.instanceId,
+          sourcePoolItemId: orb.id,
+          ...(canRavenHeal([orb.id], false) ? { ravenSpendOrb: true } : {}),
+        };
+      }
+    } else if (
+      convDef.conversionKind === 'TWO_ORBS_TO_GEM_FORTIFY' &&
+      bot.fortifyCharges === 0
+    ) {
+      const orbs = state.turn.resourcePool.filter((i) => isOrb(i.resource));
+      if (orbs.length >= 2) {
+        return {
+          type: 'CAST_CONVERSION_SPELL',
+          spellInstanceId: card.instanceId,
+          sourcePoolItemId: orbs[0]!.id,
+          secondSourcePoolItemId: orbs[1]!.id,
+          targetResource: 'RED_GEM',
+          ...(canRavenHeal([orbs[0]!.id, orbs[1]!.id], false) ? { ravenSpendOrb: true } : {}),
+        };
+      }
+    } else if (
+      convDef.conversionKind === 'SHADOW_TO_GEM_FORTIFY' &&
+      bot.fortifyCharges === 0 &&
+      bot.shadowEnergy >= shadowCap
+    ) {
+      const sh = state.turn.resourcePool.find((i) => i.resource === 'SHADOW_FRAGMENT');
+      if (sh) {
+        return {
+          type: 'CAST_CONVERSION_SPELL',
+          spellInstanceId: card.instanceId,
+          sourcePoolItemId: sh.id,
+          targetResource: 'RED_GEM',
+          ...(canRavenHeal([sh.id], false) ? { ravenSpendOrb: true } : {}),
         };
       }
     }
   }
 
-  // 6. Protect against lethal or heavy Cursed Crystals
+  // 5. Protect against lethal or heavy Cursed Crystals
   const cursedItems = state.turn.resourcePool.filter(
     (i) => i.resource === 'CURSED_CRYSTAL',
   );
-  const effectiveCursedDmg = Math.max(
-    0,
-    cursedItems.length - (bot.companion?.cardId === 'COMP_TARTARUGA_DI_FERRO' ? 1 : 0),
-  );
   if (
-    effectiveCursedDmg > 0 &&
-    (effectiveCursedDmg >= bot.hp || (effectiveCursedDmg >= 2 && bot.hp <= 12))
+    cursedItems.length > 0 &&
+    (cursedItems.length >= bot.hp ||
+      (cursedItems.length >= 2 && bot.hp <= 12) ||
+      (bot.companion?.cardId === 'COMP_MOSTRO_PALUDE' && cursedItems.length >= 2))
   ) {
-    return { type: 'PROTECT', poolItemId: cursedItems[0]!.id };
+    return buildProtectAction(state, bot, cursedItems[0]!.id);
   }
 
-  // 7. Collect a valuable card on our current hex
+  // 6. Collect a valuable card on our current hex
   const collectNow = findCollectActionAtHex(state, bot, bot.hexId);
   if (collectNow && collectNow.score >= 3.0) {
     return collectNow.action;
   }
 
-  // 8. Travel tactically (move into attack range, towards an affordable card, or Runa/Vulcano)
-  const maxSteps = bot.companion?.cardId === 'COMP_TOPO_SAETTA' ? 2 : 1;
-  const scoreHexPosition = (hexId: HexId): number => {
-    let score = 0;
+  // 7. Travel tactically (only if NOT Frozen!)
+  if (!bot.frozen) {
+    const maxSteps = bot.companion?.cardId === 'COMP_TOPO_SAETTA' ? 2 : 1;
+    const scoreHexPosition = (hexId: HexId): number => {
+      let score = 0;
 
-    // Can we attack from this hex if we still have AP after traveling?
-    if (hexId !== bot.hexId && state.turn.actionPoints >= 2) {
-      const atk = findBestAttackAction(state, bot, hexId);
-      if (atk) score += atk.score * 1.1;
+      if (hexId !== bot.hexId && state.turn.actionPoints >= 2) {
+        const atk = findBestAttackAction(state, bot, hexId);
+        if (atk) score += atk.score * 1.1;
 
-      const col = findCollectActionAtHex(state, bot, hexId);
-      if (col) score += col.score * 1.5;
+        const col = findCollectActionAtHex(state, bot, hexId);
+        if (col) score += col.score * 1.5;
+      }
+
+      // Avoid traveling onto Scorched hexes unless we own Ferret Prowler
+      if (
+        hexId !== bot.hexId &&
+        state.scorchedHexes[hexId] &&
+        bot.companion?.cardId !== 'COMP_FURETTO_PREDATORE'
+      ) {
+        score -= bot.hp <= 2 ? 100 : 4.5;
+      }
+
+      if (
+        bot.characterId === 'HAZE' &&
+        bot.form === 'SHADOW' &&
+        bot.shadowEnergy === SHADOW_FORM_SHADOW_CAP
+      ) {
+        const enemiesInR01 = opponents.filter((o) => isHexInRange(hexId, o.hexId, 'R0_1')).length;
+        score += enemiesInR01 * 18;
+      }
+
+      if (bot.companion?.cardId === 'COMP_TARTARUGA_FRANTUMANTE') {
+        const enemiesHere = opponents.filter((o) => o.hexId === hexId).length;
+        score += enemiesHere * 2.5;
+      }
+
+      if (hexId === 'RUNA_ANTICA' && bot.hp <= 12) {
+        score += (18 - bot.hp) * 0.7;
+      }
+      if (hexId === 'VULCANO_SOTTERRANEO' && bot.shadowEnergy < shadowCap) {
+        score += bot.form === 'BASE' ? 5.5 : 3.5;
+      }
+      if (hexId === 'PICCHI_DAUTUNNO') {
+        const others = opponents.filter((o) => o.hexId === 'PICCHI_DAUTUNNO').length;
+        if (others === 0 && bot.hp <= 10) score += 4.0;
+      }
+
+      const hasAttacks = owned.some((c) => getCardDef(c.cardId).kind === 'ATTACK_SPELL');
+      if (hasAttacks && opponents.length > 0) {
+        const minDist = Math.min(...opponents.map((o) => hexIdDistance(hexId, o.hexId)));
+        score += (3 - minDist) * 2.2;
+      }
+
+      return score;
+    };
+
+    const currentScore = scoreHexPosition(bot.hexId);
+    let bestDest: HexId | null = null;
+    let bestDestScore = currentScore + 1.0;
+
+    for (const hexId of state.activeHexIds) {
+      const d = hexIdDistance(bot.hexId, hexId);
+      if (d < 1 || d > maxSteps) continue;
+      const s = scoreHexPosition(hexId);
+      if (s > bestDestScore) {
+        bestDestScore = s;
+        bestDest = hexId;
+      }
     }
 
-    // If Haze in Shadow Form with 5/5 energy, get in R0_1 of an opponent!
-    if (
-      bot.characterId === 'HAZE' &&
-      bot.form === 'SHADOW' &&
-      bot.shadowEnergy === SHADOW_FORM_SHADOW_CAP
-    ) {
-      const enemiesInR01 = opponents.filter((o) => isHexInRange(hexId, o.hexId, 'R0_1')).length;
-      score += enemiesInR01 * 18;
-    }
-
-    // Start-of-next-turn hex bonuses
-    if (hexId === 'RUNA_ANTICA' && bot.hp <= 12) {
-      score += (18 - bot.hp) * 0.7;
-    }
-    if (hexId === 'VULCANO_SOTTERRANEO' && bot.shadowEnergy < shadowCap) {
-      score += bot.form === 'BASE' ? 5.5 : 3.5;
-    }
-    if (hexId === 'PICCHI_DAUTUNNO') {
-      const others = opponents.filter((o) => o.hexId === 'PICCHI_DAUTUNNO').length;
-      if (others === 0 && bot.hp <= 10) score += 4.0;
-    }
-
-    // Proximity to nearest opponent if we own Attack Spells
-    const hasAttacks = owned.some((c) => getCardDef(c.cardId).kind === 'ATTACK_SPELL');
-    if (hasAttacks && opponents.length > 0) {
-      const minDist = Math.min(...opponents.map((o) => hexIdDistance(hexId, o.hexId)));
-      score += (2 - minDist) * 2.2;
-    }
-
-    return score;
-  };
-
-  const currentScore = scoreHexPosition(bot.hexId);
-  let bestDest: HexId | null = null;
-  let bestDestScore = currentScore + 1.0; // Require clear improvement to avoid ping-ponging
-
-  for (const tile of HEX_TILES) {
-    const d = hexIdDistance(bot.hexId, tile.id);
-    if (d < 1 || d > maxSteps) continue;
-    const s = scoreHexPosition(tile.id);
-    if (s > bestDestScore) {
-      bestDestScore = s;
-      bestDest = tile.id;
+    if (bestDest) {
+      return { type: 'TRAVEL', destinationHexId: bestDest };
     }
   }
 
-  if (bestDest) {
-    return { type: 'TRAVEL', destinationHexId: bestDest };
-  }
-
-  // 9. Reroll unproductive non-Cursed dice if we still have >= 2 AP
+  // 8. Reroll unproductive dice if we still have >= 2 AP
   if (state.turn.actionPoints >= 2) {
+    const canRerollCursed = bot.companion?.cardId === 'COMP_PROCIONE_MALEDETTO';
     const rerollCandidates = state.turn.resourcePool.filter(
       (i) =>
         i.source === 'DIE' &&
-        i.resource !== 'CURSED_CRYSTAL' &&
+        (i.resource !== 'CURSED_CRYSTAL' || canRerollCursed) &&
         !(i.resource === 'SHADOW_FRAGMENT' && bot.shadowEnergy < shadowCap),
     );
     if (rerollCandidates.length > 0) {
@@ -677,16 +754,21 @@ function choosePhase2Action(
     }
   }
 
-  // 10. Refresh an unwanted Market card if standing on a market hex with AP left and no attacks yet
+  // 9. Refresh an unwanted Market card if standing on a market hex with AP left and no attacks yet
   const tile = HEX_BY_ID[bot.hexId];
   const hasAttacks = owned.some((c) => getCardDef(c.cardId).kind === 'ATTACK_SPELL');
-  if (tile.canRefreshMarket && !hasAttacks && state.turn.actionPoints >= 2 && state.mainDeckCount > 0) {
+  if (
+    tile.canRefreshMarket &&
+    !hasAttacks &&
+    state.turn.actionPoints >= 2 &&
+    state.mainDeckCount > 0
+  ) {
     return { type: 'REFRESH' };
   }
 
-  // 11. Protect remaining Cursed Crystal if any AP left
-  if (effectiveCursedDmg > 0 && cursedItems.length > 0) {
-    return { type: 'PROTECT', poolItemId: cursedItems[0]!.id };
+  // 10. Protect remaining Cursed Crystal if any AP left
+  if (cursedItems.length > 0) {
+    return buildProtectAction(state, bot, cursedItems[0]!.id);
   }
 
   return { type: 'END_PHASE_2' };

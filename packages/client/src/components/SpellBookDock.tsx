@@ -25,7 +25,6 @@ export interface SpellBookDockProps {
   ) => void;
   onSpellBookCardClick: (instanceId: string, cardId: string) => void;
   onActivateShadowAbility: () => void;
-  onActivateCompanionAbility: (ability: 'IDRA_GAIN_AP' | 'GUFO_REROLL' | 'FALENA_CONVERT') => void;
 }
 
 /**
@@ -96,7 +95,6 @@ export function SpellBookDock({
   onHoverAttackRange,
   onSpellBookCardClick,
   onActivateShadowAbility,
-  onActivateCompanionAbility,
 }: SpellBookDockProps) {
   const self = state.players.find((p) => p.id === selfPlayerId);
   const prevFormRef = useRef(self?.form);
@@ -122,35 +120,6 @@ export function SpellBookDock({
   const ap = state.turn.actionPoints;
 
   const companionDef = self.companion ? getCardDef(self.companion.cardId) : null;
-  const companionActiveAction: {
-    ability: 'IDRA_GAIN_AP' | 'GUFO_REROLL' | 'FALENA_CONVERT';
-    label: string;
-    available: boolean;
-  } | null = (() => {
-    if (!self.companion) return null;
-    switch (self.companion.cardId) {
-      case 'COMP_IDRA_REPENTINA':
-        return {
-          ability: 'IDRA_GAIN_AP',
-          label: '1 Sfera -> +1 PA',
-          available: isMyTurn && !state.turn.idraUsedThisTurn,
-        };
-      case 'COMP_GUFO_DOMBRA':
-        return {
-          ability: 'GUFO_REROLL',
-          label: 'Ripeti 1 Dado (Gratis)',
-          available: isMyTurn && state.turn.gufoFreeRerollAvailable,
-        };
-      case 'COMP_FALENA_DEL_VUOTO':
-        return {
-          ability: 'FALENA_CONVERT',
-          label: 'Sfera -> Gemma (0 PA)',
-          available: isMyTurn && !state.turn.falenaUsedThisTurn,
-        };
-      default:
-        return null;
-    }
-  })();
 
   return (
     <div className="flex items-stretch gap-2.5 bg-[#110b20]/95 border border-purple-400/35 rounded-2xl p-2.5 shadow-[0_-8px_32px_rgba(0,0,0,0.65)] backdrop-blur-md">
@@ -240,8 +209,11 @@ export function SpellBookDock({
               disabled={!canUseShadowAbility}
               onClick={onActivateShadowAbility}
               onMouseEnter={() => {
-                if (self.characterId === 'HAZE' && canUseShadowAbility) {
+                if (!canUseShadowAbility) return;
+                if (self.characterId === 'HAZE') {
                   onHoverAttackRange({ originHexId: self.hexId, pattern: 'R0_1', mode: 'haze' });
+                } else if (self.characterId === 'FROST' || self.characterId === 'ASHE') {
+                  onHoverAttackRange({ originHexId: self.hexId, pattern: 'R1', mode: 'haze' });
                 }
               }}
               onMouseLeave={() => onHoverAttackRange(null)}
@@ -351,19 +323,7 @@ export function SpellBookDock({
         {self.companion && companionDef ? (
           <CardView
             cardId={self.companion.cardId}
-            highlight={companionActiveAction?.available ? 'playable' : 'none'}
-            onClick={
-              companionActiveAction?.available
-                ? () => onActivateCompanionAbility(companionActiveAction.ability)
-                : undefined
-            }
-            badgeText={
-              companionActiveAction
-                ? companionActiveAction.available
-                  ? companionActiveAction.label
-                  : 'Usato questo turno'
-                : 'Passiva Sempre Attiva'
-            }
+            badgeText="Compagno Attivo"
           />
         ) : (
           <div className="w-full h-[170px] rounded-xl border border-dashed border-fuchsia-400/30 bg-fuchsia-950/15 shadow-inner flex flex-col items-center justify-center text-center p-3">

@@ -1,3 +1,7 @@
+export type ExpansionId = 'ICE_STORM' | 'MOLTEN_ROCK';
+
+export type ContentExpansion = 'BASE' | ExpansionId;
+
 export type HexId =
   | 'RUNA_ANTICA'
   | 'DESERTO_POLVEROSO'
@@ -5,7 +9,11 @@ export type HexId =
   | 'LAGUNA_BOLLA'
   | 'PICCHI_DAUTUNNO'
   | 'BOSCO_DEI_ROVI'
-  | 'CAVERNA_DI_CRISTALLO';
+  | 'CAVERNA_DI_CRISTALLO'
+  | 'GHIACCIAIO_DESOLATO'
+  | 'TEMPIO_FLUTTUANTE'
+  | 'PRATI_INFUOCATI'
+  | 'BAIA_DI_CIOTTOLI';
 
 export interface HexCoord {
   readonly q: number;
@@ -14,7 +22,15 @@ export interface HexCoord {
 
 export type RangePattern = 'R0' | 'R0_1' | 'R1' | 'R0_2' | 'R1_2';
 
-export type CharacterId = 'FRILL' | 'KIT' | 'NUZZLE' | 'HAZE';
+export type CharacterId =
+  | 'FRILL'
+  | 'KIT'
+  | 'NUZZLE'
+  | 'HAZE'
+  | 'FROST'
+  | 'TALON'
+  | 'ASHE'
+  | 'DREAD';
 
 export type CharacterForm = 'BASE' | 'SHADOW';
 
@@ -37,7 +53,8 @@ export type CostResourceKind =
   | 'RED_ORB'
   | 'BLUE_ORB'
   | 'ANY_ORB'
-  | 'SHADOW_FRAGMENT';
+  | 'SHADOW_FRAGMENT'
+  | 'CURSED_CRYSTAL';
 
 export type ResourceCost = Partial<Record<CostResourceKind, number>>;
 
@@ -57,25 +74,43 @@ export type CardKind =
 
 export type SpellLevel = 1 | 2 | 3;
 
-export type TargetMode = 'SINGLE_OPPONENT' | 'HEX_TILE';
+export type TargetMode = 'SINGLE_OPPONENT' | 'HEX_TILE' | 'MULTI_HEX_TILE';
 
 export interface VariableDamageTier {
   readonly cost: ResourceCost;
   readonly damage: number;
+  /** For MULTI_HEX_TILE spells (e.g., Sudden Doom, Scorching Bolts): max distinct hex tiles targeted by this tier. */
+  readonly maxTargets?: number;
+  /** If true, this tier also Scorches the targeted hex tile(s). */
+  readonly scorchTargetHex?: boolean;
 }
 
 export type ConversionKind =
   | 'CURSED_TO_GEM'
+  | 'GEM_TO_ORB'
+  | 'ORB_TO_GEM'
+  | 'GEM_SWAP'
   | 'ORB_SWAP'
   | 'BLUE_ORB_GEM_SWAP'
   | 'RED_ORB_GEM_SWAP'
-  | 'DUPLICATE_GEM';
+  | 'DUPLICATE_GEM'
+  | 'DUPLICATE_ORB'
+  | 'DUPLICATE_SHADOW'
+  | 'TWO_GEMS_TO_SHADOW'
+  | 'SHADOW_TO_TWO_GEMS'
+  | 'TWO_ORBS_TO_SHADOW'
+  | 'SHADOW_TO_TWO_ORBS'
+  | 'SHADOW_TO_GEM_CLEAR_SCORCH'
+  | 'TWO_ORBS_TO_GEM_FORTIFY'
+  | 'SHADOW_TO_GEM_FORTIFY'
+  | 'GEM_TO_ORB_CLEAR_ADJ_SCORCH';
 
-export type CounterspellTrigger = 'ON_DAMAGE' | 'ON_TARGETED';
+export type CounterspellTrigger = 'ON_DAMAGE';
 
 export interface BaseCardDef {
   readonly id: string;
   readonly kind: CardKind;
+  readonly expansion: ContentExpansion;
   readonly name: string;
   readonly description: string;
   readonly copies: number;
@@ -83,7 +118,10 @@ export interface BaseCardDef {
 
 export interface ResourceCardDef extends BaseCardDef {
   readonly kind: 'RESOURCE';
-  readonly resourceGrant: Exclude<ResourceType, 'CURSED_CRYSTAL' | 'PURPLE_GEM' | 'PURPLE_ORB'>;
+  readonly resourceGrant: Exclude<
+    ResourceType,
+    'CURSED_CRYSTAL' | 'PURPLE_GEM' | 'PURPLE_ORB'
+  >;
 }
 
 export interface AttackSpellCardDef extends BaseCardDef {
@@ -96,6 +134,14 @@ export interface AttackSpellCardDef extends BaseCardDef {
   /** Variable or single cast tier. Index 0 is the lowest valid spend tier. */
   readonly tiers: readonly VariableDamageTier[];
   readonly zeroDamageVsShadowForm?: boolean;
+  readonly doubleDamageVsShadowForm?: boolean;
+  readonly unreduceable?: boolean;
+  readonly healCaster?: number;
+  readonly applyStatus?: 'FREEZE' | 'STUN';
+  readonly discardTargetBookCard?: boolean;
+  readonly fortifyCaster?: boolean;
+  readonly freeRerollDiceCount?: number;
+  readonly pushTargetHex?: boolean;
 }
 
 export interface ConversionSpellCardDef extends BaseCardDef {
@@ -107,14 +153,24 @@ export interface ConversionSpellCardDef extends BaseCardDef {
 }
 
 export type CompanionId =
-  | 'COMP_TOPO_SAETTA'
   | 'COMP_CERVO_FOLGORANTE'
+  | 'COMP_TARTARUGA_FRANTUMANTE'
+  | 'COMP_PROCIONE_MALEDETTO'
   | 'COMP_IDRA_REPENTINA'
-  | 'COMP_GUFO_DOMBRA'
-  | 'COMP_TARTARUGA_DI_FERRO'
-  | 'COMP_VOLPE_ARDENTE'
-  | 'COMP_LONTRA_GLACIALE'
-  | 'COMP_FALENA_DEL_VUOTO';
+  | 'COMP_POLPO_OCCULTO'
+  | 'COMP_PANDA_PROTETTIVO'
+  | 'COMP_CORVO_CURATIVO'
+  | 'COMP_RICCIO_SPINOSO'
+  | 'COMP_TOPO_SAETTA'
+  | 'COMP_MOSTRO_PALUDE'
+  | 'COMP_SCIMMIA_MASCHERATA'
+  | 'COMP_GRANCHIO_SPECCHIO'
+  | 'COMP_GUARITORE_ABISSALE'
+  | 'COMP_ALCHIMISTA_SQUAMATO'
+  | 'COMP_TORO_CARBONIZZATO'
+  | 'COMP_RAPTOR_BRACE'
+  | 'COMP_FURETTO_PREDATORE'
+  | 'COMP_CRICETO_RACCOLTO';
 
 export interface CompanionCardDef extends BaseCardDef {
   readonly id: CompanionId;
@@ -122,10 +178,18 @@ export interface CompanionCardDef extends BaseCardDef {
 }
 
 export type CounterspellId =
+  | 'CTR_API_OVUNQUE'
+  | 'CTR_SCUDO_APPUNTITO'
+  | 'CTR_FUGA'
   | 'CTR_CUPOLA_PROTETTIVA'
-  | 'CTR_SCUDO_RIFLETTENTE'
-  | 'CTR_PASSO_DOMBRA'
-  | 'CTR_RISUCCHIO_ESAGONALE';
+  | 'CTR_PUGNI_GELIDI'
+  | 'CTR_FURTO_CONOSCENZA'
+  | 'CTR_VIBRAZIONI_POSITIVE'
+  | 'CTR_ONDE_FOLGORANTI'
+  | 'CTR_VARCO_ARCANO'
+  | 'CTR_SCUDO_TERMICO'
+  | 'CTR_FIAMMA_CURATIVA'
+  | 'CTR_SFASAMENTO';
 
 export interface CounterspellCardDef extends BaseCardDef {
   readonly id: CounterspellId;
@@ -169,6 +233,10 @@ export interface PlayerState {
   readonly eliminated: boolean;
   readonly spellBook: readonly CardInstance[];
   readonly companion: CardInstance | null;
+  readonly frozen: boolean;
+  readonly stunned: boolean;
+  readonly fortifyCharges: number;
+  readonly asheReviveUsed: boolean;
 }
 
 export interface ProjectedPlayerState {
@@ -184,6 +252,10 @@ export interface ProjectedPlayerState {
   readonly eliminated: boolean;
   readonly spellBook: readonly ProjectedSpellBookCard[];
   readonly companion: CardInstance | null;
+  readonly frozen: boolean;
+  readonly stunned: boolean;
+  readonly fortifyCharges: number;
+  readonly asheReviveUsed: boolean;
 }
 
 export type GamePhase =
@@ -207,9 +279,9 @@ export interface PendingAttack {
   readonly targetMode: TargetMode;
   readonly targetPlayerId?: string;
   readonly targetHexId?: HexId;
+  readonly targetHexIds?: readonly HexId[];
   readonly baseDamage: number;
-  readonly spentRedGem: boolean;
-  readonly spentBlueGem: boolean;
+  readonly scorchTargetHex?: boolean;
   /** Affected defender IDs in clockwise order from next alive player after attacker. */
   readonly affectedDefenderIds: readonly string[];
   /** Queue of defenders who still need to respond (only those with eligible Counterspells). */
@@ -225,6 +297,7 @@ export interface ProjectedPendingAttack {
   readonly targetMode: TargetMode;
   readonly targetPlayerId?: string;
   readonly targetHexId?: HexId;
+  readonly targetHexIds?: readonly HexId[];
   readonly baseDamage: number;
   readonly currentResponderId: string | null;
   /** Populated ONLY when recipient === currentResponderId. */
@@ -249,10 +322,10 @@ export interface TurnState {
   readonly actionPoints: number;
   readonly resourcePool: readonly PoolItem[];
   readonly castCardInstanceIdsThisTurn: readonly string[];
-  readonly gufoFreeRerollAvailable: boolean;
-  readonly idraUsedThisTurn: boolean;
-  readonly falenaUsedThisTurn: boolean;
   readonly nextTokenSeq: number;
+  readonly startedFrozen: boolean;
+  readonly startedStunned: boolean;
+  readonly actionCountsThisTurn: Readonly<Record<string, number>>;
 }
 
 export interface GameEvent {
@@ -277,6 +350,8 @@ export interface GameEvent {
     | 'DAMAGE_DEALT'
     | 'DAMAGE_PREVENTED'
     | 'HEALED'
+    | 'STATUS_APPLIED'
+    | 'HEX_SCORCHED'
     | 'SHADOW_ABILITY_USED'
     | 'COMPANION_ABILITY_USED'
     | 'SHADOW_ENERGY_GAINED'
@@ -294,6 +369,9 @@ export interface GameEvent {
 export interface FullGameState {
   readonly seed: number;
   readonly rngState: number;
+  readonly enabledExpansions: readonly ExpansionId[];
+  readonly activeHexIds: readonly HexId[];
+  readonly scorchedHexes: Partial<Record<HexId, 1 | 2>>;
   readonly phase: GamePhase;
   readonly players: readonly PlayerState[];
   readonly turnOrder: readonly string[];
@@ -314,6 +392,9 @@ export interface FullGameState {
 }
 
 export interface ClientGameState {
+  readonly enabledExpansions: readonly ExpansionId[];
+  readonly activeHexIds: readonly HexId[];
+  readonly scorchedHexes: Partial<Record<HexId, 1 | 2>>;
   readonly phase: GamePhase;
   readonly selfPlayerId: string | null;
   readonly players: readonly ProjectedPlayerState[];
@@ -344,6 +425,10 @@ export type GameAction =
   | {
       readonly type: 'PROTECT';
       readonly poolItemId?: string;
+      /** When owning COMP_MOSTRO_PALUDE: defaults to true when poolItemId is omitted. */
+      readonly removeAllCursed?: boolean;
+      /** Optional adjacent hex target for COMP_POLPO_OCCULTO (1 DMG to all enemies on that hex). */
+      readonly targetHexId?: HexId;
     }
   | {
       readonly type: 'REFRESH';
@@ -363,13 +448,20 @@ export type GameAction =
       readonly tierIndex?: number;
       readonly targetPlayerId?: string;
       readonly targetHexId?: HexId;
+      /** For MULTI_HEX_TILE spells (e.g., Rovinoso Destino, Dardi Roventi). */
+      readonly targetHexIds?: readonly HexId[];
       readonly paymentPoolItemIds?: readonly string[];
     }
   | {
       readonly type: 'CAST_CONVERSION_SPELL';
       readonly spellInstanceId: string;
       readonly sourcePoolItemId: string;
-      readonly targetResource?: 'RED_GEM' | 'BLUE_GEM';
+      /** Optional second source item for 2-input expansion conversions (e.g. 2 Gems -> 1 Shadow). */
+      readonly secondSourcePoolItemId?: string;
+      readonly targetResource?: 'RED_GEM' | 'BLUE_GEM' | 'RED_ORB' | 'BLUE_ORB';
+      /** Optional COMP_CORVO_CURATIVO trigger: spend 1 Orb to heal +1 HP. */
+      readonly ravenSpendOrb?: boolean;
+      readonly ravenOrbPoolItemId?: string;
     }
   | {
       readonly type: 'USE_RESOURCE_CARD';
@@ -379,13 +471,8 @@ export type GameAction =
       readonly type: 'USE_SHADOW_ABILITY';
       /** For Nuzzle il Selvaggio: 1..min(4, hp - 1). */
       readonly xAmount?: number;
-      /** For Haze il Devastatore: hex within R0_1. */
+      /** For Haze (R0_1), Frost (R1), or Ashe (R1). */
       readonly targetHexId?: HexId;
-    }
-  | {
-      readonly type: 'USE_COMPANION_ABILITY';
-      readonly ability: 'IDRA_GAIN_AP' | 'GUFO_REROLL' | 'FALENA_CONVERT';
-      readonly poolItemId: string;
     }
   | {
       readonly type: 'END_PHASE_2';
@@ -394,7 +481,7 @@ export type GameAction =
       readonly type: 'RESPOND_COUNTERSPELL';
       /** Null to pass. */
       readonly counterspellInstanceId: string | null;
-      /** Required when activating CTR_PASSO_DOMBRA. */
+      /** Required when activating CTR_FUGA. */
       readonly destinationHexId?: HexId;
     }
   | {
@@ -415,6 +502,7 @@ export type ActionErrorCode =
   | 'NOT_YOUR_TURN'
   | 'INVALID_PHASE'
   | 'INSUFFICIENT_AP'
+  | 'FROZEN_CANNOT_TRAVEL'
   | 'INVALID_HEX'
   | 'OUT_OF_RANGE'
   | 'INVALID_POOL_ITEM'
@@ -467,4 +555,7 @@ export interface PlayerSetupConfig {
 export interface GameSetupConfig {
   readonly seed: number;
   readonly players: readonly PlayerSetupConfig[];
+  readonly enabledExpansions?: readonly ExpansionId[];
 }
+
+export type CreateGameOptions = GameSetupConfig;

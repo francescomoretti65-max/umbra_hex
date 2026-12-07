@@ -1,7 +1,33 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { CHARACTERS, HEX_BY_ID } from '@umbra-hex/engine';
-import type { CharacterId } from '@umbra-hex/engine';
-import { Bot, Check, Copy, Crown, Link2, Loader2, LogOut, Play, Plus, Sparkles, Trash2, Users } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildCardCatalog,
+  CHARACTERS,
+  EXPANSION_METADATA,
+  getActiveHexIds,
+  getAvailableCharacters,
+  getFullCardCatalog,
+  HEX_BY_ID,
+} from '@umbra-hex/engine';
+import type { CharacterId, ExpansionId } from '@umbra-hex/engine';
+import {
+  BookOpen,
+  Bot,
+  Check,
+  Copy,
+  Crown,
+  Flame,
+  Layers,
+  Library,
+  Link2,
+  Loader2,
+  LogOut,
+  Play,
+  Plus,
+  Snowflake,
+  Sparkles,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import type { LobbyStateDTO } from '../protocol';
 import { CharacterAvatar } from './Icons';
 
@@ -39,10 +65,13 @@ interface LobbyScreenProps {
   onCreateRoom: (playerName: string, characterId: CharacterId) => void;
   onJoinRoom: (roomCode: string, playerName: string) => void;
   onSelectCharacter: (characterId: CharacterId) => void;
+  onSetExpansions: (enabledExpansions: readonly ExpansionId[]) => void;
   onAddBot: () => void;
   onRemoveBot: (playerId: string) => void;
   onStartGame: () => void;
   onLeaveRoom: () => void;
+  onOpenCompendium: () => void;
+  onOpenRules: () => void;
 }
 
 export function LobbyScreen({
@@ -53,11 +82,17 @@ export function LobbyScreen({
   onCreateRoom,
   onJoinRoom,
   onSelectCharacter,
+  onSetExpansions,
   onAddBot,
   onRemoveBot,
   onStartGame,
   onLeaveRoom,
+  onOpenCompendium,
+  onOpenRules,
 }: LobbyScreenProps) {
+  const totalCatalogCards = useMemo(() => getFullCardCatalog().totalCards, []);
+  const baseCharacters = useMemo(() => getAvailableCharacters([]), []);
+  const [lobbyTab, setLobbyTab] = useState<'PLAYERS' | 'EXPANSIONS'>('PLAYERS');
   const [playerName, setPlayerName] = useState('Evocatore');
   const [joinCode, setJoinCode] = useState(() => {
     try {
@@ -125,22 +160,45 @@ export function LobbyScreen({
             <p className="text-slate-300/90 max-w-xl mx-auto text-sm leading-relaxed">
               Esplora gli esagoni incantati, accumula Risorse, padroneggia Incantesimi e Controincantesimi segreti, risveglia la tua Forma Ombra e rimani l&apos;ultimo Evocatore in piedi.
             </p>
-            <div className="flex items-center justify-center gap-2 text-xs">
-              {connected ? (
-                <>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
-                  <span className="text-slate-400">Connesso al server autorevole</span>
-                </>
-              ) : (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 text-amber-300 animate-spin" />
-                  <span className="text-amber-200/90">
-                    {reconnecting
-                      ? 'Riconnessione automatica al server...'
-                      : 'In attesa del server remoto...'}
-                  </span>
-                </>
-              )}
+            <div className="flex items-center justify-center gap-3 flex-wrap pt-1">
+              <div className="flex items-center gap-2 text-xs">
+                {connected ? (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
+                    <span className="text-slate-400">Connesso al server autorevole</span>
+                  </>
+                ) : (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 text-amber-300 animate-spin" />
+                    <span className="text-amber-200/90">
+                      {reconnecting
+                        ? 'Riconnessione automatica al server...'
+                        : 'In attesa del server remoto...'}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <span className="hidden sm:inline text-white/15">|</span>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenCompendium}
+                  className="px-3 py-1.5 rounded-xl bg-fuchsia-500/15 hover:bg-fuchsia-500/25 border border-fuchsia-400/40 text-xs font-bold text-fuchsia-100 flex items-center gap-1.5 cursor-pointer transition-all"
+                >
+                  <Library className="w-3.5 h-3.5 text-fuchsia-300" />
+                  Archivio Carte ({totalCatalogCards})
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenRules}
+                  className="px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-xs font-bold text-slate-200 flex items-center gap-1.5 cursor-pointer transition-all"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-fuchsia-300" />
+                  Regolamento Rapido
+                </button>
+              </div>
             </div>
           </div>
 
@@ -151,7 +209,7 @@ export function LobbyScreen({
               <div>
                 <h2 className="font-display text-xl font-bold text-white">Crea una Nuova Stanza</h2>
                 <p className="text-xs text-slate-400 mt-1">
-                  Ospita una partita da 2 a 4 giocatori o sfida i Bot IA.
+                  Ospita una partita da 2 a 8 giocatori (con le espansioni) o sfida i Bot IA.
                 </p>
               </div>
 
@@ -174,7 +232,7 @@ export function LobbyScreen({
                   Scegli Personaggio Iniziale
                 </label>
                 <div className="grid grid-cols-2 gap-2">
-                  {CHARACTERS.map((ch) => {
+                  {baseCharacters.map((ch) => {
                     const selected = preferredChar === ch.id;
                     return (
                       <button
@@ -271,12 +329,24 @@ export function LobbyScreen({
   // Active Room Lobby
   const selfSeat = lobby.seats.find((s) => s.playerId === selfPlayerId);
   const isHost = Boolean(selfSeat?.isHost);
+  const availableCharacters = getAvailableCharacters(lobby.enabledExpansions);
+  const activeHexCount = getActiveHexIds(lobby.enabledExpansions).length;
+  const activeDeckTotal = buildCardCatalog(lobby.enabledExpansions).totalCards;
   const takenByOther = new Map<CharacterId, string>();
   for (const s of lobby.seats) {
     if (s.playerId !== selfPlayerId) {
       takenByOther.set(s.characterId, s.name);
     }
   }
+
+  const toggleExpansion = (expId: ExpansionId) => {
+    if (!isHost || !connected) return;
+    const isEnabled = lobby.enabledExpansions.includes(expId);
+    const next = isEnabled
+      ? lobby.enabledExpansions.filter((e) => e !== expId)
+      : [...lobby.enabledExpansions, expId];
+    onSetExpansions(next);
+  };
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center p-3">
@@ -292,7 +362,25 @@ export function LobbyScreen({
             </h1>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenCompendium}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-fuchsia-500/15 hover:bg-fuchsia-500/25 border border-fuchsia-400/40 text-fuchsia-100 text-xs font-bold transition-all cursor-pointer"
+              title="Consulta tutte le carte del gioco"
+            >
+              <Library className="w-3.5 h-3.5 text-fuchsia-300" />
+              Carte ({totalCatalogCards})
+            </button>
+            <button
+              type="button"
+              onClick={onOpenRules}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold transition-all cursor-pointer"
+              title="Regolamento Rapido"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-fuchsia-300" />
+              Regole
+            </button>
             <button
               type="button"
               onClick={handleCopyCode}
@@ -338,151 +426,366 @@ export function LobbyScreen({
           </div>
         </div>
 
-        {/* Main 2-column Lobby Body */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Seats List (5 cols) */}
-          <div className="lg:col-span-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                Giocatori ({lobby.seats.length}/4)
-              </h2>
-              {isHost && lobby.seats.length < 4 && (
-                <button
-                  type="button"
-                  disabled={!connected}
-                  onClick={onAddBot}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/20 border border-indigo-400/40 hover:bg-indigo-500/30 disabled:opacity-40 text-indigo-200 text-xs font-semibold cursor-pointer transition-all"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Aggiungi Bot IA
-                </button>
+        {/* Secondary Screen Navigation Tabs + Live Match Scope Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex rounded-xl bg-black/40 p-1 border border-white/10">
+            <button
+              type="button"
+              onClick={() => setLobbyTab('PLAYERS')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                lobbyTab === 'PLAYERS'
+                  ? 'bg-fuchsia-600/80 text-white shadow-[0_0_14px_rgba(217,70,239,0.35)]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Giocatori &amp; Inviti
+              <span className="px-1.5 py-0.5 rounded bg-black/35 text-[10px] font-mono">
+                {lobby.seats.length}/{lobby.maxPlayers}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLobbyTab('EXPANSIONS')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                lobbyTab === 'EXPANSIONS'
+                  ? 'bg-cyan-600/80 text-white shadow-[0_0_14px_rgba(6,182,212,0.35)]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Espansioni &amp; Mazzi
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                  lobby.enabledExpansions.length > 0
+                    ? 'bg-emerald-500/30 text-emerald-200'
+                    : 'bg-black/35 text-slate-300'
+                }`}
+              >
+                {lobby.enabledExpansions.length === 0
+                  ? 'Base'
+                  : `+${lobby.enabledExpansions.length} Esp.`}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="px-2.5 py-1 rounded-lg bg-purple-950/70 border border-purple-400/30 text-purple-200 font-semibold">
+              Max {lobby.maxPlayers} Giocatori
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-indigo-950/70 border border-indigo-400/30 text-indigo-200 font-semibold">
+              {activeHexCount} Esagoni
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-fuchsia-950/70 border border-fuchsia-400/30 text-fuchsia-200 font-semibold">
+              {activeDeckTotal} Carte
+            </span>
+          </div>
+        </div>
+
+        {lobbyTab === 'EXPANSIONS' ? (
+          /* Secondary Screen: Espansioni & Mazzi */
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-black/30 border border-white/10 px-4 py-3">
+              <div>
+                <h2 className="font-display text-sm font-bold text-white">
+                  Configura Espansioni della Partita
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Ogni espansione aggiunge +2 posti giocatore, +2 tessere esagono, +2 personaggi giocabili e +32 carte nei mazzi.
+                </p>
+              </div>
+              {!isHost && (
+                <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/35 text-[11px] font-semibold text-amber-200">
+                  Solo l&apos;host può modificare le espansioni
+                </span>
               )}
             </div>
 
-            <div className="space-y-2.5">
-              {lobby.seats.map((seat) => {
-                const ch = CHARACTERS.find((c) => c.id === seat.characterId)!;
-                const isSelf = seat.playerId === selfPlayerId;
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {EXPANSION_METADATA.map((exp) => {
+                const enabled = lobby.enabledExpansions.includes(exp.id);
+                const isIce = exp.id === 'ICE_STORM';
+                const expChars = CHARACTERS.filter((c) => c.expansion === exp.id);
                 return (
                   <div
-                    key={seat.playerId}
-                    className={`flex items-center justify-between p-3 rounded-xl border ${
-                      isSelf
-                        ? 'border-fuchsia-400/60 bg-fuchsia-500/12'
+                    key={exp.id}
+                    className={`rounded-2xl border p-4 transition-all flex flex-col justify-between gap-4 ${
+                      enabled
+                        ? isIce
+                          ? 'border-cyan-400/75 bg-gradient-to-br from-cyan-950/55 via-[#13152a] to-sky-950/40 shadow-[0_0_24px_rgba(34,211,238,0.2)]'
+                          : 'border-amber-400/75 bg-gradient-to-br from-orange-950/55 via-[#1d121c] to-rose-950/40 shadow-[0_0_24px_rgba(251,146,60,0.2)]'
                         : 'border-white/10 bg-black/30'
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <CharacterAvatar characterId={seat.characterId} size={42} />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-sm text-white truncate">
-                            {seat.name}
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className={`w-10 h-10 rounded-xl flex items-center justify-center border ${
+                              isIce
+                                ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-300'
+                                : 'bg-orange-500/15 border-orange-400/40 text-orange-300'
+                            }`}
+                          >
+                            {isIce ? (
+                              <Snowflake className="w-5 h-5" />
+                            ) : (
+                              <Flame className="w-5 h-5" />
+                            )}
+                          </div>
+                          <div>
+                            <h3 className="font-display text-base font-extrabold text-white">
+                              {exp.name}
+                            </h3>
+                            <span className="text-[11px] text-slate-400 font-medium">
+                              {isIce ? 'Espansione 5–6 Giocatori' : 'Espansione fino a 8 Giocatori'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {isHost ? (
+                          <button
+                            type="button"
+                            disabled={!connected}
+                            onClick={() => toggleExpansion(exp.id)}
+                            className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                              enabled
+                                ? isIce
+                                  ? 'bg-cyan-400 text-slate-950 border-cyan-300 hover:bg-cyan-300'
+                                  : 'bg-amber-400 text-slate-950 border-amber-300 hover:bg-amber-300'
+                                : 'bg-white/8 text-slate-200 border-white/20 hover:bg-white/15'
+                            }`}
+                          >
+                            {enabled ? 'Attiva ✓' : 'Attiva'}
+                          </button>
+                        ) : (
+                          <span
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                              enabled
+                                ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                                : 'bg-white/5 border-white/10 text-slate-400'
+                            }`}
+                          >
+                            {enabled ? 'Attiva' : 'Disattiva'}
                           </span>
-                          {isSelf && (
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-fuchsia-500/30 text-fuchsia-200">
-                              Tu
-                            </span>
-                          )}
-                          {seat.isHost && (
-                            <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                          )}
-                          {seat.isBot && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/30 text-indigo-200">
-                              <Bot className="w-3 h-3" /> IA
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs text-slate-400 truncate">
-                          {ch.baseName} · {HEX_BY_ID[ch.homeHexId].name}
-                        </div>
+                        )}
+                      </div>
+
+                      <p className="text-xs text-slate-300 leading-relaxed">{exp.tagline}</p>
+
+                      {/* Impact Pills */}
+                      <div className="flex flex-wrap gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md bg-white/8 border border-white/10 text-[10px] font-bold text-emerald-300">
+                          +{exp.extraPlayers} Posti Giocatore
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-white/8 border border-white/10 text-[10px] font-bold text-indigo-300">
+                          +{exp.extraHexes} Tessere Esagono
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-white/8 border border-white/10 text-[10px] font-bold text-fuchsia-300">
+                          +{exp.extraCharacters} Personaggi
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-white/8 border border-white/10 text-[10px] font-bold text-amber-300">
+                          +{exp.totalExtraCards} Carte nei Mazzi
+                        </span>
+                      </div>
+
+                      {/* Unlocked Characters Preview */}
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        {expChars.map((ch) => (
+                          <div
+                            key={ch.id}
+                            className="flex items-center gap-2 rounded-xl bg-black/35 border border-white/8 p-2"
+                          >
+                            <CharacterAvatar characterId={ch.id} size={32} />
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-bold text-white truncate">
+                                {ch.baseName}
+                              </div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {HEX_BY_ID[ch.homeHexId].name}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     </div>
-
-                    {isHost && seat.isBot && (
-                      <button
-                        type="button"
-                        onClick={() => onRemoveBot(seat.playerId)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 cursor-pointer"
-                        title="Rimuovi Bot"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
                   </div>
                 );
               })}
-
-              {Array.from({ length: Math.max(0, 4 - lobby.seats.length) }).map((_, i) => (
-                <div
-                  key={`empty-${i}`}
-                  className="p-3 rounded-xl border border-dashed border-white/10 bg-black/15 text-xs text-slate-500 text-center"
-                >
-                  Posto libero — invita un amico o aggiungi un Bot IA
-                </div>
-              ))}
             </div>
           </div>
-
-          {/* Character Roster Picker (7 cols) */}
-          <div className="lg:col-span-7 space-y-3">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Scegli il tuo Personaggio (Base &rarr; Forma Ombra)
-            </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {CHARACTERS.map((ch) => {
-                const isMine = selfSeat?.characterId === ch.id;
-                const takenName = takenByOther.get(ch.id);
-                const homeHex = HEX_BY_ID[ch.homeHexId];
-                return (
+        ) : (
+          /* Primary Screen: Giocatori & Inviti + Character Picker */
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Seats List (5 cols) */}
+            <div className="lg:col-span-5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                  Giocatori ({lobby.seats.length}/{lobby.maxPlayers})
+                </h2>
+                {isHost && lobby.seats.length < lobby.maxPlayers && (
                   <button
-                    key={ch.id}
                     type="button"
-                    disabled={Boolean(takenName)}
-                    onClick={() => onSelectCharacter(ch.id)}
-                    className={`p-3.5 rounded-xl border text-left transition-all flex flex-col gap-2 ${
-                      isMine
-                        ? 'border-fuchsia-400 bg-fuchsia-500/15 shadow-[0_0_20px_rgba(232,121,249,0.2)] cursor-pointer'
-                        : takenName
-                          ? 'border-white/5 bg-black/20 opacity-45 cursor-not-allowed'
-                          : 'border-white/10 bg-black/30 hover:border-purple-400/50 cursor-pointer'
-                    }`}
+                    disabled={!connected}
+                    onClick={onAddBot}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/20 border border-indigo-400/40 hover:bg-indigo-500/30 disabled:opacity-40 text-indigo-200 text-xs font-semibold cursor-pointer transition-all"
                   >
-                    <div className="flex items-center gap-3">
-                      <div className="flex -space-x-2">
-                        <CharacterAvatar characterId={ch.id} form="BASE" size={40} />
-                        <CharacterAvatar characterId={ch.id} form="SHADOW" size={40} />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="font-display text-sm font-bold text-white truncate">
-                          {ch.baseName}
-                        </div>
-                        <div className="text-[11px] font-semibold text-fuchsia-300 truncate">
-                          &rarr; {ch.shadowName}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="text-[11px] text-slate-300 leading-snug bg-black/30 rounded-lg p-2 border border-white/5">
-                      <span className="font-bold text-emerald-300">Casa ({homeHex.name}): </span>
-                      {homeHex.description}
-                    </div>
-                    <div className="text-[11px] text-slate-300 leading-snug bg-fuchsia-950/30 rounded-lg p-2 border border-fuchsia-500/20">
-                      <span className="font-bold text-fuchsia-300">Forma Ombra: </span>
-                      {ch.shadowAbilityDescription}
-                    </div>
-
-                    {takenName && (
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                        Scelto da {takenName}
-                      </div>
-                    )}
+                    <Plus className="w-3.5 h-3.5" />
+                    Aggiungi Bot IA
                   </button>
-                );
-              })}
+                )}
+              </div>
+
+              <div className="space-y-1.5 max-h-[370px] overflow-y-auto pr-1">
+                {lobby.seats.map((seat) => {
+                  const ch = CHARACTERS.find((c) => c.id === seat.characterId)!;
+                  const isSelf = seat.playerId === selfPlayerId;
+                  const compact = lobby.maxPlayers > 4;
+                  return (
+                    <div
+                      key={seat.playerId}
+                      className={`flex items-center justify-between rounded-xl border ${
+                        compact ? 'p-2' : 'p-2.5'
+                      } ${
+                        isSelf
+                          ? 'border-fuchsia-400/60 bg-fuchsia-500/12'
+                          : 'border-white/10 bg-black/30'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <CharacterAvatar
+                          characterId={seat.characterId}
+                          size={compact ? 34 : 40}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-xs sm:text-sm text-white truncate">
+                              {seat.name}
+                            </span>
+                            {isSelf && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-fuchsia-500/30 text-fuchsia-200">
+                                Tu
+                              </span>
+                            )}
+                            {seat.isHost && (
+                              <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            )}
+                            {seat.isBot && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/30 text-indigo-200">
+                                <Bot className="w-3 h-3" /> IA
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            {ch.baseName} · {HEX_BY_ID[ch.homeHexId].name}
+                          </div>
+                        </div>
+                      </div>
+
+                      {isHost && seat.isBot && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveBot(seat.playerId)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                          title="Rimuovi Bot"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {Array.from({ length: Math.max(0, lobby.maxPlayers - lobby.seats.length) }).map(
+                  (_, i) => (
+                    <div
+                      key={`empty-${i}`}
+                      className={`${
+                        lobby.maxPlayers > 4 ? 'p-2' : 'p-2.5'
+                      } rounded-xl border border-dashed border-white/10 bg-black/15 text-[11px] text-slate-500 text-center`}
+                    >
+                      Posto libero — invita un amico o aggiungi un Bot IA
+                    </div>
+                  ),
+                )}
+              </div>
+            </div>
+
+            {/* Character Roster Picker (7 cols) */}
+            <div className="lg:col-span-7 space-y-2.5">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                Scegli il tuo Personaggio ({availableCharacters.length} disponibili)
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[370px] overflow-y-auto pr-1">
+                {availableCharacters.map((ch) => {
+                  const isMine = selfSeat?.characterId === ch.id;
+                  const takenName = takenByOther.get(ch.id);
+                  const homeHex = HEX_BY_ID[ch.homeHexId];
+                  const expBadge =
+                    ch.expansion === 'ICE_STORM'
+                      ? { label: 'Ghiaccio', cls: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/40' }
+                      : ch.expansion === 'MOLTEN_ROCK'
+                        ? { label: 'Roccia Fusa', cls: 'bg-orange-500/20 text-orange-200 border-orange-400/40' }
+                        : null;
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      disabled={Boolean(takenName)}
+                      onClick={() => onSelectCharacter(ch.id)}
+                      className={`p-3 rounded-xl border text-left transition-all flex flex-col gap-1.5 ${
+                        isMine
+                          ? 'border-fuchsia-400 bg-fuchsia-500/15 shadow-[0_0_20px_rgba(232,121,249,0.2)] cursor-pointer'
+                          : takenName
+                            ? 'border-white/5 bg-black/20 opacity-45 cursor-not-allowed'
+                            : 'border-white/10 bg-black/30 hover:border-purple-400/50 cursor-pointer'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex -space-x-2 shrink-0">
+                            <CharacterAvatar characterId={ch.id} form="BASE" size={36} />
+                            <CharacterAvatar characterId={ch.id} form="SHADOW" size={36} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-display text-xs sm:text-sm font-bold text-white truncate">
+                              {ch.baseName}
+                            </div>
+                            <div className="text-[10px] font-semibold text-fuchsia-300 truncate">
+                              &rarr; {ch.shadowName}
+                            </div>
+                          </div>
+                        </div>
+                        {expBadge && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md border text-[9px] font-extrabold uppercase shrink-0 ${expBadge.cls}`}
+                          >
+                            {expBadge.label}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="text-[10.5px] text-slate-300 leading-snug bg-black/30 rounded-lg p-1.5 border border-white/5">
+                        <span className="font-bold text-emerald-300">Casa ({homeHex.name}): </span>
+                        {homeHex.description}
+                      </div>
+                      <div className="text-[10.5px] text-slate-300 leading-snug bg-fuchsia-950/30 rounded-lg p-1.5 border border-fuchsia-500/20">
+                        <span className="font-bold text-fuchsia-300">Forma Ombra: </span>
+                        {ch.shadowAbilityDescription}
+                      </div>
+
+                      {takenName && (
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                          Scelto da {takenName}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         {/* Footer Start Button */}
         <div className="flex items-center justify-between pt-4 border-t border-white/10">

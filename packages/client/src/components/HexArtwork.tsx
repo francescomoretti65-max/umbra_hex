@@ -210,6 +210,59 @@ export function HexBiomeArtwork({
           <path d="M31,-6 L31,2 M27,-2 L35,-2" stroke="#ffffff" strokeWidth="1.2" opacity="0.85" />
         </g>
       )}
+
+      {hexId === 'GHIACCIAIO_DESOLATO' && (
+        <g>
+          {/* Frozen glacier shelf */}
+          <ellipse cx="0" cy="24" rx="56" ry="24" fill="#0369a1" opacity="0.55" />
+          <polygon points="-52,22 -30,-28 -8,22" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1" opacity="0.82" />
+          <polygon points="-14,26 12,-34 38,26" fill="#7dd3fc" stroke="#ffffff" strokeWidth="1" opacity="0.85" />
+          <polygon points="20,24 44,-18 62,24" fill="#0284c7" stroke="#bae6fd" strokeWidth="1" opacity="0.85" />
+          {/* Frost sparkles */}
+          <path d="M-26,-4 L-26,4 M-30,0 L-22,0" stroke="#ffffff" strokeWidth="1.2" opacity="0.9" />
+          <path d="M22,-10 L22,-2 M18,-6 L26,-6" stroke="#ffffff" strokeWidth="1.2" opacity="0.9" />
+        </g>
+      )}
+
+      {hexId === 'TEMPIO_FLUTTUANTE' && (
+        <g>
+          {/* Cloud bank */}
+          <ellipse cx="-24" cy="20" rx="26" ry="12" fill="#4338ca" opacity="0.55" />
+          <ellipse cx="22" cy="22" rx="28" ry="12" fill="#6366f1" opacity="0.45" />
+          {/* Floating sanctuary platform & pillars */}
+          <polygon points="-36,10 36,10 26,24 -26,24" fill="#312e81" stroke="#a5b4fc" strokeWidth="1" />
+          <rect x="-26" y="-16" width="8" height="26" rx="1.5" fill="#c7d2fe" opacity="0.85" />
+          <rect x="18" y="-16" width="8" height="26" rx="1.5" fill="#c7d2fe" opacity="0.85" />
+          <polygon points="-32,-16 32,-16 0,-32" fill="#818cf8" stroke="#e0e7ff" strokeWidth="1" opacity="0.9" />
+          {/* Storm lightning */}
+          <polyline points="2,-12 -4,0 2,0 -3,10" fill="none" stroke="#fde047" strokeWidth="1.8" strokeLinecap="round" />
+        </g>
+      )}
+
+      {hexId === 'PRATI_INFUOCATI' && (
+        <g>
+          {/* Scorched volcanic meadow */}
+          <ellipse cx="0" cy="18" rx="54" ry="26" fill="#7c2d12" opacity="0.65" />
+          <path d="M-54,18 Q-18,2 14,16 T56,8" fill="none" stroke="#f97316" strokeWidth="4" opacity="0.7" />
+          {/* Flame tufts */}
+          <path d="M-28,12 C-34,0 -22,-14 -24,-22 C-14,-10 -14,4 -20,12 Z" fill="#fb923c" opacity="0.9" />
+          <path d="M18,14 C12,2 24,-12 22,-20 C32,-8 32,6 26,14 Z" fill="#ef4444" opacity="0.9" />
+          <path d="M-2,8 C-6,-2 2,-12 0,-18 C8,-8 8,2 4,8 Z" fill="#fde047" opacity="0.88" />
+        </g>
+      )}
+
+      {hexId === 'BAIA_DI_CIOTTOLI' && (
+        <g>
+          {/* Warm bay water */}
+          <ellipse cx="0" cy="16" rx="54" ry="26" fill="#155e75" opacity="0.5" />
+          {/* Stacked basalt boulders & pebbles */}
+          <ellipse cx="-26" cy="16" rx="18" ry="12" fill="#57534e" stroke="#a8a29e" strokeWidth="1" />
+          <ellipse cx="22" cy="18" rx="20" ry="13" fill="#44403c" stroke="#a8a29e" strokeWidth="1" />
+          <ellipse cx="0" cy="6" rx="16" ry="11" fill="#78716c" stroke="#d6d3d1" strokeWidth="1" />
+          <ellipse cx="0" cy="-6" rx="10" ry="7" fill="#a8a29e" stroke="#f5f5f4" strokeWidth="0.9" />
+          <circle cx="-18" cy="-8" r="4" fill="#fbbf24" opacity="0.45" />
+        </g>
+      )}
     </g>
   );
 }

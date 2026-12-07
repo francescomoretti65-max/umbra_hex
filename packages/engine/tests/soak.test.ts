@@ -1,17 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { chooseBotAction } from '../src/bot.js';
-import { getCardDef } from '../src/cards.js';
+import { buildCardCatalog, getCardDef } from '../src/cards.js';
 import {
   BASE_FORM_SHADOW_CAP,
   MAX_HP,
   MAX_SPELLBOOK_SIZE,
   SHADOW_FORM_SHADOW_CAP,
 } from '../src/characters.js';
-import { MARKET_HEX_IDS } from '../src/hex.js';
+import { getActiveMarketHexIds } from '../src/hex.js';
 import { projectStateForPlayer } from '../src/projection.js';
 import { applyAction } from '../src/reducer.js';
 import { createInitialGameState } from '../src/setup.js';
-import type { FullGameState } from '../src/types.js';
+import type { CharacterId, ExpansionId, FullGameState } from '../src/types.js';
 
 function assertGameInvariants(state: FullGameState): void {
   // 1. Player invariants
@@ -43,7 +43,7 @@ function assertGameInvariants(state: FullGameState): void {
     expect(getCardDef(c.cardId).kind).toBe('COUNTERSPELL');
   }
 
-  // 3. Card conservation invariant (51 Main, 8 Companions, 10 Counterspells, zero duplicates)
+  // 3. Card conservation invariant (52 Main, 10 Companions, 10 Counterspells, zero duplicates)
   const seenInstanceIds = new Set<string>();
   const register = (id: string) => {
     expect(seenInstanceIds.has(id)).toBe(false);
@@ -62,7 +62,7 @@ function assertGameInvariants(state: FullGameState): void {
     register(c.instanceId);
     mainCount++;
   }
-  for (const hexId of MARKET_HEX_IDS) {
+  for (const hexId of getActiveMarketHexIds(state.enabledExpansions)) {
     const mc = state.market[hexId];
     if (mc) {
       register(mc.instanceId);
@@ -96,9 +96,10 @@ function assertGameInvariants(state: FullGameState): void {
     }
   }
 
-  expect(mainCount).toBe(51);
-  expect(compCount).toBe(8);
-  expect(ctrCount).toBe(10);
+  const expected = buildCardCatalog(state.enabledExpansions);
+  expect(mainCount).toBe(expected.mainDeckTotal);
+  expect(compCount).toBe(expected.companionDeckTotal);
+  expect(ctrCount).toBe(expected.counterspellDeckTotal);
 }
 
 function getActorForPhase(state: FullGameState): string {
@@ -116,63 +117,111 @@ function getActorForPhase(state: FullGameState): string {
   }
 }
 
-describe('300-Game AI Bot Soak Test', () => {
-  it('completes 300 full 4-player games with zero invalid actions, zero invariant violations, and clean termination', () => {
-    const TOTAL_GAMES = 300;
-    const MAX_ACTIONS_PER_GAME = 2000;
-    let totalTurns = 0;
-    let totalShadowTransforms = 0;
-    let totalCounterspellsPlayed = 0;
+function runSoakSuite(options: {
+  label: string;
+  totalGames: number;
+  maxActionsPerGame: number;
+  enabledExpansions: readonly ExpansionId[];
+  characters: readonly CharacterId[];
+  seedOffset?: number;
+}): {
+  totalTurns: number;
+  totalShadowTransforms: number;
+  totalCounterspellsPlayed: number;
+} {
+  const seedOffset = options.seedOffset ?? 0;
+  let totalTurns = 0;
+  let totalShadowTransforms = 0;
+  let totalCounterspellsPlayed = 0;
 
-    for (let seed = 1; seed <= TOTAL_GAMES; seed++) {
-      let state = createInitialGameState({
-        seed,
-        players: [
-          { id: 'b1', name: 'Bot Frill', characterId: 'FRILL', isBot: true },
-          { id: 'b2', name: 'Bot Kit', characterId: 'KIT', isBot: true },
-          { id: 'b3', name: 'Bot Nuzzle', characterId: 'NUZZLE', isBot: true },
-          { id: 'b4', name: 'Bot Haze', characterId: 'HAZE', isBot: true },
-        ],
-      });
+  for (let i = 1; i <= options.totalGames; i++) {
+    const seed = seedOffset + i;
+    let state = createInitialGameState({
+      seed,
+      enabledExpansions: options.enabledExpansions,
+      players: options.characters.map((characterId, idx) => ({
+        id: `b${idx + 1}`,
+        name: `Bot ${characterId}`,
+        characterId,
+        isBot: true,
+      })),
+    });
 
-      assertGameInvariants(state);
+    assertGameInvariants(state);
 
-      let steps = 0;
-      while (state.phase !== 'GAME_OVER' && steps < MAX_ACTIONS_PER_GAME) {
-        const actorId = getActorForPhase(state);
-        // Bot sees ONLY Fog-of-War projected state
-        const projected = projectStateForPlayer(state, actorId);
-        const action = chooseBotAction(projected, actorId);
-        const res = applyAction(state, actorId, action);
-        if (!res.ok) {
-          throw new Error(
-            `Seed ${seed}, step ${steps}, phase ${state.phase}, actor ${actorId}: bot chose invalid action ${JSON.stringify(action)} -> ${res.code}: ${res.message}`,
-          );
-        }
-        for (const ev of res.events) {
-          if (ev.type === 'SHADOW_FORM_TRANSFORMED') totalShadowTransforms++;
-          if (ev.type === 'COUNTERSPELL_ACTIVATED') totalCounterspellsPlayed++;
-        }
-        state = res.state;
-        assertGameInvariants(state);
-        steps++;
+    let steps = 0;
+    while (state.phase !== 'GAME_OVER' && steps < options.maxActionsPerGame) {
+      const actorId = getActorForPhase(state);
+      // Bot sees ONLY Fog-of-War projected state
+      const projected = projectStateForPlayer(state, actorId);
+      const action = chooseBotAction(projected, actorId);
+      const res = applyAction(state, actorId, action);
+      if (!res.ok) {
+        throw new Error(
+          `[${options.label}] Seed ${seed}, step ${steps}, phase ${state.phase}, actor ${actorId}: bot chose invalid action ${JSON.stringify(action)} -> ${res.code}: ${res.message}`,
+        );
       }
-
-      expect(state.phase).toBe('GAME_OVER');
-      expect(state.winnerId).not.toBeNull();
-      const alive = state.players.filter((p) => !p.eliminated);
-      expect(alive).toHaveLength(1);
-      expect(alive[0]!.id).toBe(state.winnerId);
-      totalTurns += state.turn.turnNumber;
+      for (const ev of res.events) {
+        if (ev.type === 'SHADOW_FORM_TRANSFORMED') totalShadowTransforms++;
+        if (ev.type === 'COUNTERSPELL_ACTIVATED') totalCounterspellsPlayed++;
+      }
+      state = res.state;
+      assertGameInvariants(state);
+      steps++;
     }
 
-    // Sanity check that real gameplay mechanics actually fired across the 300 games
-    expect(totalTurns).toBeGreaterThan(TOTAL_GAMES * 5);
-    expect(totalShadowTransforms).toBeGreaterThan(100);
-    expect(totalCounterspellsPlayed).toBeGreaterThan(20);
+    expect(state.phase).toBe('GAME_OVER');
+    expect(state.winnerId).not.toBeNull();
+    const alive = state.players.filter((p) => !p.eliminated);
+    expect(alive).toHaveLength(1);
+    expect(alive[0]!.id).toBe(state.winnerId);
+    totalTurns += state.turn.turnNumber;
+  }
 
-    console.log(
-      `[SOAK METRICS] games=${TOTAL_GAMES} | totalTurns=${totalTurns} | avgTurns=${(totalTurns / TOTAL_GAMES).toFixed(2)} | shadowTransforms=${totalShadowTransforms} | counterspellsActivated=${totalCounterspellsPlayed} | invariantViolations=0`,
-    );
+  console.log(
+    `[SOAK METRICS: ${options.label}] games=${options.totalGames} | totalTurns=${totalTurns} | avgTurns=${(totalTurns / options.totalGames).toFixed(2)} | shadowTransforms=${totalShadowTransforms} | counterspellsActivated=${totalCounterspellsPlayed} | invariantViolations=0`,
+  );
+
+  return { totalTurns, totalShadowTransforms, totalCounterspellsPlayed };
+}
+
+describe('AI Bot Soak Tests (Base 4P, Ice Storm 6P, Full 8P)', () => {
+  it('completes 300 full 4-player Base Game matches with zero invariant violations', () => {
+    const res = runSoakSuite({
+      label: 'BASE-4P',
+      totalGames: 300,
+      maxActionsPerGame: 2000,
+      enabledExpansions: [],
+      characters: ['FRILL', 'KIT', 'NUZZLE', 'HAZE'],
+    });
+    expect(res.totalTurns).toBeGreaterThan(300 * 5);
+    expect(res.totalShadowTransforms).toBeGreaterThan(100);
+    expect(res.totalCounterspellsPlayed).toBeGreaterThan(20);
   }, 60_000);
+
+  it('completes 100 full 6-player Ice Storm matches (9-hex board, 104 cards) with zero invariant violations', () => {
+    const res = runSoakSuite({
+      label: 'ICE-STORM-6P',
+      totalGames: 100,
+      maxActionsPerGame: 3500,
+      enabledExpansions: ['ICE_STORM'],
+      characters: ['FRILL', 'KIT', 'NUZZLE', 'HAZE', 'FROST', 'TALON'],
+      seedOffset: 1000,
+    });
+    expect(res.totalTurns).toBeGreaterThan(100 * 6);
+    expect(res.totalShadowTransforms).toBeGreaterThan(50);
+  }, 120_000);
+
+  it('completes 50 full 8-player Ice Storm + Molten Rock matches (11-hex board, 136 cards) with zero invariant violations', () => {
+    const res = runSoakSuite({
+      label: 'FULL-8P',
+      totalGames: 50,
+      maxActionsPerGame: 5000,
+      enabledExpansions: ['ICE_STORM', 'MOLTEN_ROCK'],
+      characters: ['FRILL', 'KIT', 'NUZZLE', 'HAZE', 'FROST', 'TALON', 'ASHE', 'DREAD'],
+      seedOffset: 2000,
+    });
+    expect(res.totalTurns).toBeGreaterThan(50 * 8);
+    expect(res.totalShadowTransforms).toBeGreaterThan(30);
+  }, 120_000);
 });

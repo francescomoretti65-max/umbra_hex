@@ -2,6 +2,7 @@ import type {
   ActionErrorCode,
   CharacterId,
   ClientGameState,
+  ExpansionId,
   GameAction,
 } from '@umbra-hex/engine';
 
@@ -17,6 +18,8 @@ export interface LobbySeatDTO {
 export interface LobbyStateDTO {
   readonly roomCode: string;
   readonly status: 'LOBBY' | 'IN_GAME';
+  readonly enabledExpansions: readonly ExpansionId[];
+  readonly maxPlayers: number;
   readonly seats: readonly LobbySeatDTO[];
 }
 
@@ -53,6 +56,10 @@ export interface ClientToServerEvents {
   ) => void;
   'lobby:selectCharacter': (
     payload: { readonly characterId: CharacterId },
+    cb: (res: ActionAck) => void,
+  ) => void;
+  'lobby:setExpansions': (
+    payload: { readonly enabledExpansions: readonly ExpansionId[] },
     cb: (res: ActionAck) => void,
   ) => void;
   'lobby:addBot': (cb: (res: ActionAck) => void) => void;

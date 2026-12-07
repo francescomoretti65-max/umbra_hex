@@ -19,14 +19,16 @@ function makeCombatState(): FullGameState {
       resourcePool: [
         { id: 't1', source: 'TOKEN', resource: 'RED_GEM' },
         { id: 't2', source: 'TOKEN', resource: 'BLUE_GEM' },
-        { id: 't3', source: 'TOKEN', resource: 'RED_GEM' },
+        { id: 't3', source: 'TOKEN', resource: 'BLUE_GEM' },
+        { id: 't4', source: 'TOKEN', resource: 'RED_GEM' },
+        { id: 'c1', source: 'DIE', dieColor: 'RED', resource: 'CURSED_CRYSTAL' },
       ],
     },
   };
 }
 
-describe('Combat, Hex Passives & Counterspell Reactions', () => {
-  it('prompts multiple defenders in clockwise order and resolves Passo d\'Ombra dodge + Scudo Riflettente recoil', () => {
+describe('Combat, Hex Passives, Official Base Game Spells & Counterspell Reactions', () => {
+  it('prompts multiple defenders in clockwise order and resolves Fuga! (takes DMG then moves) + Api Ovunque (3 recoil)', () => {
     let state = makeCombatState();
     // Place p1 on RUNA_ANTICA, p2 & p3 on VULCANO_SOTTERRANEO (adjacent -> valid R1 HEX_TILE target)
     state = {
@@ -43,13 +45,13 @@ describe('Combat, Hex Passives & Counterspell Reactions', () => {
           return {
             ...p,
             hexId: 'VULCANO_SOTTERRANEO',
-            spellBook: [{ instanceId: 'ctr-p2', cardId: 'CTR_PASSO_DOMBRA' }],
+            spellBook: [{ instanceId: 'ctr-p2', cardId: 'CTR_FUGA' }],
           };
         }
         return {
           ...p,
           hexId: 'VULCANO_SOTTERRANEO',
-          spellBook: [{ instanceId: 'ctr-p3', cardId: 'CTR_SCUDO_RIFLETTENTE' }],
+          spellBook: [{ instanceId: 'ctr-p3', cardId: 'CTR_API_OVUNQUE' }],
         };
       }),
     };
@@ -63,10 +65,9 @@ describe('Combat, Hex Passives & Counterspell Reactions', () => {
     if (!cast.ok) return;
 
     expect(cast.state.phase).toBe('AWAITING_COUNTERSPELL');
-    // Clockwise after p1: p2 first, then p3
     expect(cast.state.pendingAttack?.pendingResponderIds).toEqual(['p2', 'p3']);
 
-    // p2 activates Passo d'Ombra to move to LAGUNA_BOLLA (off targeted hex -> 0 DMG)
+    // p2 activates Fuga! to move to LAGUNA_BOLLA (still takes 3 DMG, then moves)
     const rP2 = applyAction(cast.state, 'p2', {
       type: 'RESPOND_COUNTERSPELL',
       counterspellInstanceId: 'ctr-p2',
@@ -75,11 +76,10 @@ describe('Combat, Hex Passives & Counterspell Reactions', () => {
     expect(rP2.ok).toBe(true);
     if (!rP2.ok) return;
     expect(rP2.state.pendingAttack?.pendingResponderIds).toEqual(['p3']);
-    // Used Counterspell returned to bottom of counterspellDeck, NOT mainDiscard
     expect(rP2.state.counterspellDeck.at(-1)?.instanceId).toBe('ctr-p2');
     expect(rP2.state.mainDiscard.some((c) => c.instanceId === 'ctr-p2')).toBe(false);
 
-    // p3 activates Scudo Riflettente (-2 DMG -> takes 1 DMG, deals 2 recoil to p1)
+    // p3 activates Api Ovunque (takes 3 DMG, deals 3 DMG back to p1)
     const rP3 = applyAction(rP2.state, 'p3', {
       type: 'RESPOND_COUNTERSPELL',
       counterspellInstanceId: 'ctr-p3',
@@ -88,10 +88,111 @@ describe('Combat, Hex Passives & Counterspell Reactions', () => {
     if (!rP3.ok) return;
 
     expect(rP3.state.phase).toBe('PHASE_2');
-    expect(rP3.state.players.find((p) => p.id === 'p2')!.hp).toBe(18); // Dodged!
-    expect(rP3.state.players.find((p) => p.id === 'p3')!.hp).toBe(17); // 3 - 2 = 1
-    expect(rP3.state.players.find((p) => p.id === 'p1')!.hp).toBe(16); // 2 recoil
+    const p2After = rP3.state.players.find((p) => p.id === 'p2')!;
+    expect(p2After.hp).toBe(15); // Fuga! does NOT negate damage (18 - 3 = 15)
+    expect(p2After.hexId).toBe('LAGUNA_BOLLA'); // Escaped to Laguna Bolla!
+    expect(rP3.state.players.find((p) => p.id === 'p3')!.hp).toBe(15); // 18 - 3 = 15
+    expect(rP3.state.players.find((p) => p.id === 'p1')!.hp).toBe(15); // 3 recoil from Api Ovunque
     expect(rP3.state.counterspellDeck.at(-1)?.instanceId).toBe('ctr-p3');
+  });
+
+  it('resolves Cupola Protettiva (reduces DMG to 0) and Scudo Appuntito (-2 DMG), plus Panda Protettivo & Riccio Spinoso', () => {
+    let state = makeCombatState();
+    state = {
+      ...state,
+      players: state.players.map((p) => {
+        if (p.id === 'p1') {
+          return {
+            ...p,
+            hexId: 'RUNA_ANTICA',
+            spellBook: [
+              { instanceId: 'sp-doom', cardId: 'ATK_ROVINOSO_DESTINO' }, // R0_1 MULTI_HEX_TILE, 5 DMG per hex
+            ],
+          };
+        }
+        if (p.id === 'p2') {
+          return {
+            ...p,
+            hexId: 'VULCANO_SOTTERRANEO',
+            spellBook: [{ instanceId: 'ctr-dome', cardId: 'CTR_CUPOLA_PROTETTIVA' }],
+          };
+        }
+        return {
+          ...p,
+          hexId: 'BOSCO_DEI_ROVI',
+          companion: { instanceId: 'c-panda', cardId: 'COMP_PANDA_PROTETTIVO' },
+          spellBook: [{ instanceId: 'ctr-shield', cardId: 'CTR_SCUDO_APPUNTITO' }],
+        };
+      }),
+    };
+
+    // Cast Rovinoso Destino (Sudden Doom) tier 1 (2 Blue Gems -> 5 DMG to 2 distinct hexes!)
+    const cast = applyAction(state, 'p1', {
+      type: 'CAST_ATTACK_SPELL',
+      spellInstanceId: 'sp-doom',
+      tierIndex: 1,
+      targetHexIds: ['VULCANO_SOTTERRANEO', 'BOSCO_DEI_ROVI'],
+    });
+    expect(cast.ok).toBe(true);
+    if (!cast.ok) return;
+    expect(cast.state.phase).toBe('AWAITING_COUNTERSPELL');
+
+    // p2 uses Cupola Protettiva -> 5 DMG reduced to 0!
+    const rP2 = applyAction(cast.state, 'p2', {
+      type: 'RESPOND_COUNTERSPELL',
+      counterspellInstanceId: 'ctr-dome',
+    });
+    expect(rP2.ok).toBe(true);
+    if (!rP2.ok) return;
+
+    // p3 uses Scudo Appuntito (-2 DMG) + Panda Protettivo (-1 DMG) -> 5 - 1 - 2 = 2 DMG!
+    const rP3 = applyAction(rP2.state, 'p3', {
+      type: 'RESPOND_COUNTERSPELL',
+      counterspellInstanceId: 'ctr-shield',
+    });
+    expect(rP3.ok).toBe(true);
+    if (!rP3.ok) return;
+
+    expect(rP3.state.players.find((p) => p.id === 'p2')!.hp).toBe(18);
+    expect(rP3.state.players.find((p) => p.id === 'p3')!.hp).toBe(16);
+  });
+
+  it('supports Cursed Crystal cast cost (Strido Sinistro) and Riccio Spinoso counterattack', () => {
+    let state = makeCombatState();
+    state = {
+      ...state,
+      players: state.players.map((p) => {
+        if (p.id === 'p1') {
+          return {
+            ...p,
+            hexId: 'RUNA_ANTICA',
+            spellBook: [{ instanceId: 'sp-screech', cardId: 'ATK_STRIDO_SINISTRO' }], // 1 CURSED_CRYSTAL -> 4 DMG
+          };
+        }
+        if (p.id === 'p2') {
+          return {
+            ...p,
+            hexId: 'VULCANO_SOTTERRANEO',
+            companion: { instanceId: 'c-hedge', cardId: 'COMP_RICCIO_SPINOSO' },
+          };
+        }
+        return p;
+      }),
+    };
+
+    const cast = applyAction(state, 'p1', {
+      type: 'CAST_ATTACK_SPELL',
+      spellInstanceId: 'sp-screech',
+      targetPlayerId: 'p2',
+    });
+    expect(cast.ok).toBe(true);
+    if (!cast.ok) return;
+
+    // Cursed Crystal was spent from pool!
+    expect(cast.state.turn.resourcePool.some((i) => i.resource === 'CURSED_CRYSTAL')).toBe(false);
+    // p2 took 4 DMG (18 -> 14) and Riccio Spinoso dealt 1 DMG back to p1 (18 -> 17)!
+    expect(cast.state.players.find((p) => p.id === 'p2')!.hp).toBe(14);
+    expect(cast.state.players.find((p) => p.id === 'p1')!.hp).toBe(17);
   });
 
   it('enforces Picchi d\'Autunno sole-occupant immunity and Caverna di Cristallo -1 reduction', () => {
@@ -110,24 +211,22 @@ describe('Combat, Hex Passives & Counterspell Reactions', () => {
           };
         }
         if (p.id === 'p2') {
-          return { ...p, hexId: 'PICCHI_DAUTUNNO' }; // Sole occupant
+          return { ...p, hexId: 'PICCHI_DAUTUNNO' };
         }
         return { ...p, hexId: 'CAVERNA_DI_CRISTALLO' };
       }),
     };
 
-    // Hit p2 on Picchi d'Autunno alone -> 0 DMG
     const hitP2 = applyAction(state, 'p1', {
       type: 'CAST_ATTACK_SPELL',
       spellInstanceId: 'sp-1',
-      tierIndex: 0, // 1 RED_GEM -> 2 DMG
+      tierIndex: 0,
       targetPlayerId: 'p2',
     });
     expect(hitP2.ok).toBe(true);
     if (!hitP2.ok) return;
     expect(hitP2.state.players.find((p) => p.id === 'p2')!.hp).toBe(18);
 
-    // Hit p3 on Caverna di Cristallo -> 2 DMG reduced to 1 DMG
     const hitP3 = applyAction(hitP2.state, 'p1', {
       type: 'CAST_ATTACK_SPELL',
       spellInstanceId: 'sp-2',
@@ -167,11 +266,9 @@ describe('Combat, Hex Passives & Counterspell Reactions', () => {
     expect(cast.ok).toBe(true);
     if (!cast.ok) return;
 
-    // Insetto Fulmine dealt 0 to Shadow Form p2, then triggered Cervo Folgorante prompt
     expect(cast.state.players.find((p) => p.id === 'p2')!.hp).toBe(2);
     expect(cast.state.phase).toBe('AWAITING_CERVO_TRIGGER');
 
-    // Activate Cervo Folgorante to finish p2 (2 DMG -> eliminated!)
     const cervo = applyAction(cast.state, 'p1', {
       type: 'RESOLVE_CERVO_TRIGGER',
       activate: true,
@@ -219,7 +316,6 @@ describe('Combat, Hex Passives & Counterspell Reactions', () => {
     });
     expect(cast.ok).toBe(true);
     if (!cast.ok) return;
-    // p2 passes Counterspell -> takes 2 DMG -> eliminated -> p1 wins
     const pass = applyAction(cast.state, 'p2', {
       type: 'RESPOND_COUNTERSPELL',
       counterspellInstanceId: null,

@@ -4,10 +4,13 @@ import {
   CHARACTERS,
   chooseBotAction,
   createInitialGameState,
+  getAvailableCharacters,
+  getMaxPlayersForExpansions,
   projectStateForPlayer,
 } from '@umbra-hex/engine';
 import type {
   CharacterId,
+  ExpansionId,
   FullGameState,
   GameAction,
 } from '@umbra-hex/engine';
@@ -42,6 +45,7 @@ interface SeatRecord {
 interface RoomRecord {
   readonly roomCode: string;
   status: 'LOBBY' | 'IN_GAME';
+  enabledExpansions: ExpansionId[];
   seats: SeatRecord[];
   gameState: FullGameState | null;
   reactionTimer: ReturnType<typeof setTimeout> | null;
@@ -51,11 +55,25 @@ interface RoomRecord {
 }
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const BOT_NAMES = ['Ombra Bot', 'Runa Bot', 'Eclissi Bot', 'Spire Bot'] as const;
+const BOT_NAMES = [
+  'Ombra Bot',
+  'Runa Bot',
+  'Eclissi Bot',
+  'Spire Bot',
+  'Gelo Bot',
+  'Bragia Bot',
+  'Nebbia Bot',
+  'Vortice Bot',
+] as const;
 const VALID_CHARACTER_IDS = new Set<string>(CHARACTERS.map((c) => c.id));
+const VALID_EXPANSION_IDS = new Set<string>(['ICE_STORM', 'MOLTEN_ROCK']);
 
 function isValidCharacterId(value: unknown): value is CharacterId {
   return typeof value === 'string' && VALID_CHARACTER_IDS.has(value);
+}
+
+function isValidExpansionId(value: unknown): value is ExpansionId {
+  return typeof value === 'string' && VALID_EXPANSION_IDS.has(value);
 }
 
 export class RoomManager {
@@ -126,12 +144,18 @@ export class RoomManager {
     throw new Error('Unable to allocate unique room code.');
   }
 
+  private getMaxPlayers(room: RoomRecord): number {
+    return getMaxPlayersForExpansions(room.enabledExpansions);
+  }
+
   private pickAvailableCharacter(room: RoomRecord, preferred?: CharacterId): CharacterId | null {
+    const available = getAvailableCharacters(room.enabledExpansions);
+    const availableSet = new Set(available.map((c) => c.id));
     const taken = new Set(room.seats.map((s) => s.characterId));
-    if (preferred && !taken.has(preferred)) {
+    if (preferred && availableSet.has(preferred) && !taken.has(preferred)) {
       return preferred;
     }
-    const free = CHARACTERS.find((c) => !taken.has(c.id));
+    const free = available.find((c) => !taken.has(c.id));
     return free ? free.id : null;
   }
 
@@ -147,6 +171,8 @@ export class RoomManager {
     return {
       roomCode: room.roomCode,
       status: room.status,
+      enabledExpansions: [...room.enabledExpansions],
+      maxPlayers: this.getMaxPlayers(room),
       seats,
     };
   }
@@ -365,11 +391,16 @@ export class RoomManager {
     const roomCode = this.generateRoomCode();
     const playerId = `p-${crypto.randomUUID().slice(0, 8)}`;
     const token = crypto.randomUUID();
-    const characterId: CharacterId = preferredCharacterId ?? 'FRILL';
+    const baseCharacterIds = new Set(getAvailableCharacters([]).map((c) => c.id));
+    const characterId: CharacterId =
+      preferredCharacterId && baseCharacterIds.has(preferredCharacterId)
+        ? preferredCharacterId
+        : 'FRILL';
 
     const room: RoomRecord = {
       roomCode,
       status: 'LOBBY',
+      enabledExpansions: [],
       seats: [
         {
           playerId,
@@ -414,8 +445,13 @@ export class RoomManager {
     if (room.status !== 'LOBBY') {
       return { ok: false, code: 'GAME_IN_PROGRESS', message: 'La partita è già in corso.' };
     }
-    if (room.seats.length >= 4) {
-      return { ok: false, code: 'ROOM_FULL', message: 'La stanza è piena (massimo 4 giocatori).' };
+    const maxPlayers = this.getMaxPlayers(room);
+    if (room.seats.length >= maxPlayers) {
+      return {
+        ok: false,
+        code: 'ROOM_FULL',
+        message: `La stanza è piena (massimo ${maxPlayers} giocatori).`,
+      };
     }
 
     const characterId = this.pickAvailableCharacter(room);
@@ -504,6 +540,14 @@ export class RoomManager {
     if (room.status !== 'LOBBY') {
       return { ok: false, code: 'GAME_IN_PROGRESS', message: 'Non puoi cambiare personaggio a partita iniziata.' };
     }
+    const availableChars = getAvailableCharacters(room.enabledExpansions);
+    if (!availableChars.some((c) => c.id === characterId)) {
+      return {
+        ok: false,
+        code: 'CHARACTER_LOCKED',
+        message: "Questo personaggio richiede un'espansione non attiva.",
+      };
+    }
     const alreadyTaken = room.seats.some(
       (s) => s.playerId !== seat.playerId && s.characterId === characterId,
     );
@@ -511,6 +555,80 @@ export class RoomManager {
       return { ok: false, code: 'CHARACTER_TAKEN', message: 'Questo personaggio è già stato scelto.' };
     }
     seat.characterId = characterId;
+    this.broadcastLobby(room);
+    return { ok: true };
+  }
+
+  public setExpansions(socketId: string, rawExpansions: readonly unknown[]): ActionAck {
+    const ctx = this.resolveSocketContext(socketId);
+    if (!ctx) {
+      return { ok: false, code: 'NOT_IN_ROOM', message: 'Non sei connesso a nessuna stanza.' };
+    }
+    const { room, seat } = ctx;
+    if (!seat.isHost) {
+      return { ok: false, code: 'HOST_ONLY', message: "Solo l'host può configurare le espansioni." };
+    }
+    if (room.status !== 'LOBBY') {
+      return {
+        ok: false,
+        code: 'GAME_IN_PROGRESS',
+        message: 'Non puoi modificare le espansioni a partita iniziata.',
+      };
+    }
+    if (!Array.isArray(rawExpansions)) {
+      return { ok: false, code: 'INVALID_EXPANSION', message: 'Elenco espansioni non valido.' };
+    }
+
+    const nextExpansions: ExpansionId[] = [];
+    for (const item of rawExpansions) {
+      if (!isValidExpansionId(item)) {
+        return { ok: false, code: 'INVALID_EXPANSION', message: 'Espansione non valida.' };
+      }
+      if (!nextExpansions.includes(item)) {
+        nextExpansions.push(item);
+      }
+    }
+
+    const newMaxPlayers = getMaxPlayersForExpansions(nextExpansions);
+    const humanCount = room.seats.filter((s) => !s.isBot).length;
+    if (humanCount > newMaxPlayers) {
+      return {
+        ok: false,
+        code: 'TOO_MANY_HUMANS',
+        message: 'Troppi giocatori umani connessi per disattivare questa espansione.',
+      };
+    }
+
+    // Safely remove excess bot seats from the end first
+    if (room.seats.length > newMaxPlayers) {
+      const keptSeats = [...room.seats];
+      for (let i = keptSeats.length - 1; i >= 0 && keptSeats.length > newMaxPlayers; i--) {
+        if (keptSeats[i]!.isBot) {
+          keptSeats.splice(i, 1);
+        }
+      }
+      room.seats = keptSeats;
+    }
+
+    room.enabledExpansions = nextExpansions;
+
+    // Reassign any seat whose selected character is no longer unlocked
+    const allowedIds = new Set(getAvailableCharacters(nextExpansions).map((c) => c.id));
+    const takenValid = new Set(
+      room.seats.filter((s) => allowedIds.has(s.characterId)).map((s) => s.characterId),
+    );
+    for (const s of room.seats) {
+      if (!allowedIds.has(s.characterId)) {
+        const replacement = getAvailableCharacters(nextExpansions).find(
+          (c) => !takenValid.has(c.id),
+        );
+        if (replacement) {
+          s.characterId = replacement.id;
+          takenValid.add(replacement.id);
+        }
+      }
+    }
+
     this.broadcastLobby(room);
     return { ok: true };
   }
@@ -527,8 +645,13 @@ export class RoomManager {
     if (room.status !== 'LOBBY') {
       return { ok: false, code: 'GAME_IN_PROGRESS', message: 'La partita è già in corso.' };
     }
-    if (room.seats.length >= 4) {
-      return { ok: false, code: 'ROOM_FULL', message: 'Massimo 4 giocatori per stanza.' };
+    const maxPlayers = this.getMaxPlayers(room);
+    if (room.seats.length >= maxPlayers) {
+      return {
+        ok: false,
+        code: 'ROOM_FULL',
+        message: `Massimo ${maxPlayers} giocatori per stanza.`,
+      };
     }
     const characterId = this.pickAvailableCharacter(room);
     if (!characterId) {
@@ -589,6 +712,7 @@ export class RoomManager {
     const seed = explicitSeed ?? crypto.randomInt(1, 0x7fffffff);
     room.gameState = createInitialGameState({
       seed,
+      enabledExpansions: room.enabledExpansions,
       players: room.seats.map((s) => ({
         id: s.playerId,
         name: s.name,

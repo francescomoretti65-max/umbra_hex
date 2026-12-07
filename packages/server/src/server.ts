@@ -146,6 +146,11 @@ export function createUmbraHexServer(config: ServerConfig = {}): UmbraHexServer 
       if (typeof cb === 'function') cb(res);
     });
 
+    socket.on('lobby:setExpansions', (payload, cb) => {
+      const res = roomManager.setExpansions(socket.id, payload?.enabledExpansions ?? []);
+      if (typeof cb === 'function') cb(res);
+    });
+
     socket.on('lobby:addBot', (cb) => {
       const res = roomManager.addBot(socket.id);
       if (typeof cb === 'function') cb(res);

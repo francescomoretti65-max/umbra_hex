@@ -128,7 +128,7 @@ describe('Authoritative Multiplayer Server (Socket.IO)', () => {
           ...p,
           hexId: 'LAGUNA_BOLLA' as const,
           spellBook: [
-            { instanceId: 'p2-secret-ctr', cardId: 'CTR_SCUDO_RIFLETTENTE' },
+            { instanceId: 'p2-secret-ctr', cardId: 'CTR_API_OVUNQUE' },
           ],
         };
       }),
@@ -140,7 +140,7 @@ describe('Authoritative Multiplayer Server (Socket.IO)', () => {
     const [s1View, s2View] = await Promise.all([s1UpdatedP, s2UpdatedP]);
 
     // STRICT FOG-OF-WAR WIRE CHECK:
-    expect(JSON.stringify(s1View)).not.toContain('CTR_SCUDO_RIFLETTENTE');
+    expect(JSON.stringify(s1View)).not.toContain('CTR_API_OVUNQUE');
     expect(JSON.stringify(s1View)).not.toContain('rngState');
     expect(JSON.stringify(s2View)).not.toContain('CTR_CUPOLA_PROTETTIVA');
     expect(s1View.players[0]!.spellBook.some((c) => !c.hidden && c.cardId === 'CTR_CUPOLA_PROTETTIVA')).toBe(true);
@@ -378,5 +378,143 @@ describe('Authoritative Multiplayer Server (Socket.IO)', () => {
       probe.emit('room:join', { roomCode: activeRoom.roomCode, playerName: 'Guest' }, res),
     );
     expect(joinActive.ok).toBe(true);
+  });
+
+  it('supports lobby:setExpansions, 6-8 player scaling, safe downgrade (bots & too many humans), and 6P Fog of War', async () => {
+    const { srv, url } = await bootServer({ botActionDelayMs: 5 });
+    const host = await connectClient(url);
+    const guest = await connectClient(url);
+
+    const created = await new Promise<SessionAck | ErrorAck>((res) =>
+      host.emit('room:create', { playerName: 'Host', characterId: 'FRILL' }, res),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(created.lobby.maxPlayers).toBe(4);
+    expect(created.lobby.enabledExpansions).toEqual([]);
+
+    // Locked character rejected before enabling Ice Storm
+    const lockedChar = await new Promise<ActionAck>((res) =>
+      host.emit('lobby:selectCharacter', { characterId: 'FROST' }, res),
+    );
+    expect(lockedChar.ok).toBe(false);
+    if (!lockedChar.ok) expect(lockedChar.code).toBe('CHARACTER_LOCKED');
+
+    const joined = await new Promise<SessionAck | ErrorAck>((res) =>
+      guest.emit('room:join', { roomCode: created.roomCode, playerName: 'Guest2' }, res),
+    );
+    expect(joined.ok).toBe(true);
+    if (!joined.ok) return;
+
+    // Non-host cannot toggle expansions
+    const guestToggle = await new Promise<ActionAck>((res) =>
+      guest.emit('lobby:setExpansions', { enabledExpansions: ['ICE_STORM'] }, res),
+    );
+    expect(guestToggle.ok).toBe(false);
+    if (!guestToggle.ok) expect(guestToggle.code).toBe('HOST_ONLY');
+
+    // Host enables Ice Storm -> maxPlayers becomes 6 and FROST is selectable
+    const lobby6P = waitForEvent<{ maxPlayers: number; enabledExpansions: readonly string[] }>(
+      guest,
+      'lobby:state',
+      (l) => l.maxPlayers === 6,
+    );
+    const enableIce = await new Promise<ActionAck>((res) =>
+      host.emit('lobby:setExpansions', { enabledExpansions: ['ICE_STORM'] }, res),
+    );
+    expect(enableIce.ok).toBe(true);
+    const l6 = await lobby6P;
+    expect(l6.enabledExpansions).toEqual(['ICE_STORM']);
+
+    const pickFrost = await new Promise<ActionAck>((res) =>
+      host.emit('lobby:selectCharacter', { characterId: 'FROST' }, res),
+    );
+    expect(pickFrost.ok).toBe(true);
+
+    // Add 4 bots (total 6 seats: 2 humans + 4 bots)
+    for (let i = 0; i < 4; i++) {
+      const addRes = await new Promise<ActionAck>((res) => host.emit('lobby:addBot', res));
+      expect(addRes.ok).toBe(true);
+    }
+    const overflowBot = await new Promise<ActionAck>((res) => host.emit('lobby:addBot', res));
+    expect(overflowBot.ok).toBe(false);
+    if (!overflowBot.ok) expect(overflowBot.code).toBe('ROOM_FULL');
+
+    // Downgrade to Base Game -> excess 2 bots auto-removed and host's FROST auto-reassigned to Base char
+    const downgradeP = waitForEvent<{
+      maxPlayers: number;
+      seats: readonly { playerId: string; characterId: string }[];
+    }>(host, 'lobby:state', (l) => l.maxPlayers === 4);
+    const downgradeRes = await new Promise<ActionAck>((res) =>
+      host.emit('lobby:setExpansions', { enabledExpansions: [] }, res),
+    );
+    expect(downgradeRes.ok).toBe(true);
+    const downgraded = await downgradeP;
+    expect(downgraded.seats).toHaveLength(4);
+    expect(['FRILL', 'KIT', 'NUZZLE', 'HAZE']).toContain(
+      downgraded.seats.find((s) => s.playerId === created.playerId)!.characterId,
+    );
+
+    // Re-enable Ice Storm + add 3 more humans (total 5 humans) -> disabling Ice Storm must be rejected!
+    await new Promise<ActionAck>((res) =>
+      host.emit('lobby:setExpansions', { enabledExpansions: ['ICE_STORM'] }, res),
+    );
+    // Remove the 2 bots first so 3 more humans can join
+    for (const s of downgraded.seats.filter((seat) => seat.playerId.startsWith('bot-'))) {
+      await new Promise<ActionAck>((res) =>
+        host.emit('lobby:removeBot', { playerId: s.playerId }, res),
+      );
+    }
+    const h3 = await connectClient(url);
+    const h4 = await connectClient(url);
+    const h5 = await connectClient(url);
+    for (const [sock, name] of [
+      [h3, 'H3'],
+      [h4, 'H4'],
+      [h5, 'H5'],
+    ] as const) {
+      const r = await new Promise<SessionAck | ErrorAck>((res) =>
+        sock.emit('room:join', { roomCode: created.roomCode, playerName: name }, res),
+      );
+      expect(r.ok).toBe(true);
+    }
+    const rejectTooMany = await new Promise<ActionAck>((res) =>
+      host.emit('lobby:setExpansions', { enabledExpansions: [] }, res),
+    );
+    expect(rejectTooMany.ok).toBe(false);
+    if (!rejectTooMany.ok) expect(rejectTooMany.code).toBe('TOO_MANY_HUMANS');
+
+    // Add 1 bot to make 6 players and start the Ice Storm match!
+    const add6th = await new Promise<ActionAck>((res) => host.emit('lobby:addBot', res));
+    expect(add6th.ok).toBe(true);
+
+    const hostGameP = waitForEvent<ClientGameState>(host, 'game:state');
+    const guestGameP = waitForEvent<ClientGameState>(guest, 'game:state');
+    const start6 = await new Promise<ActionAck>((res) =>
+      host.emit('lobby:startGame', { seed: 303 }, res),
+    );
+    expect(start6.ok).toBe(true);
+    const [hostState, guestState] = await Promise.all([hostGameP, guestGameP]);
+    expect(hostState.players).toHaveLength(6);
+    expect(hostState.activeHexIds).toHaveLength(9);
+    expect(hostState.enabledExpansions).toEqual(['ICE_STORM']);
+
+    // Verify wire Fog of War holds in 6-player Ice Storm match
+    const raw = srv.roomManager._getRoomStateForTest(created.roomCode)!;
+    const withSecret = {
+      ...raw,
+      players: raw.players.map((p) =>
+        p.id === joined.playerId
+          ? { ...p, spellBook: [{ instanceId: 'sec-6p', cardId: 'CTR_ONDE_FOLGORANTI' }] }
+          : p,
+      ),
+    };
+    const hostFoWP = waitForEvent<ClientGameState>(host, 'game:state');
+    const guestFoWP = waitForEvent<ClientGameState>(guest, 'game:state');
+    srv.roomManager._setRoomStateForTest(created.roomCode, withSecret);
+    const [hView, gView] = await Promise.all([hostFoWP, guestFoWP]);
+    expect(JSON.stringify(hView)).not.toContain('CTR_ONDE_FOLGORANTI');
+    expect(JSON.stringify(gView)).toContain('CTR_ONDE_FOLGORANTI');
+    expect(guestState.players).toHaveLength(6);
   });
 });

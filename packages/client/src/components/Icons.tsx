@@ -188,6 +188,18 @@ export function CharacterAvatar({
     HAZE: isShadow
       ? { bg: '#052e16', body: '#14532d', ear: '#4ade80', eye: '#bef264' }
       : { bg: '#15803d', body: '#86efac', ear: '#dcfce7', eye: '#0f172a' },
+    FROST: isShadow
+      ? { bg: '#0c4a6e', body: '#38bdf8', ear: '#a5f3fc', eye: '#e0f2fe' }
+      : { bg: '#0369a1', body: '#e0f2fe', ear: '#7dd3fc', eye: '#0f172a' },
+    TALON: isShadow
+      ? { bg: '#312e81', body: '#6366f1', ear: '#facc15', eye: '#fde047' }
+      : { bg: '#4338ca', body: '#c7d2fe', ear: '#818cf8', eye: '#0f172a' },
+    ASHE: isShadow
+      ? { bg: '#7f1d1d', body: '#ef4444', ear: '#fde047', eye: '#fef08a' }
+      : { bg: '#b91c1c', body: '#fca5a5', ear: '#fb923c', eye: '#0f172a' },
+    DREAD: isShadow
+      ? { bg: '#292524', body: '#78716c', ear: '#f59e0b', eye: '#fbbf24' }
+      : { bg: '#57534e', body: '#d6d3d1', ear: '#a8a29e', eye: '#0f172a' },
   }[characterId];
 
   return (
@@ -261,6 +273,56 @@ export function CharacterAvatar({
           <circle cx="20" cy="24" r="2.3" fill={palette.eye} />
           <circle cx="28" cy="24" r="2.3" fill={palette.eye} />
           <path d="M24 29c2 0 4 1 6 3" fill="none" stroke="#84cc16" strokeWidth="2.2" strokeLinecap="round" />
+        </g>
+      )}
+
+      {characterId === 'FROST' && (
+        <g>
+          {/* Polar bear cub with ice crown */}
+          <circle cx="13" cy="16" r="5" fill={palette.body} stroke={palette.ear} strokeWidth="1.2" />
+          <circle cx="35" cy="16" r="5" fill={palette.body} stroke={palette.ear} strokeWidth="1.2" />
+          <ellipse cx="24" cy="26" rx="12.5" ry="11" fill={palette.body} />
+          <polygon points="20,13 24,7 28,13" fill={palette.ear} />
+          <circle cx="19" cy="24" r="2.2" fill={palette.eye} />
+          <circle cx="29" cy="24" r="2.2" fill={palette.eye} />
+          <ellipse cx="24" cy="29.5" rx="4.5" ry="3.2" fill={palette.ear} opacity="0.7" />
+          <polygon points="22.5,27.5 25.5,27.5 24,29.8" fill="#0f172a" />
+        </g>
+      )}
+
+      {characterId === 'TALON' && (
+        <g>
+          {/* Storm owl / feathered mystic */}
+          <polygon points="11,17 14,8 21,15" fill={palette.ear} />
+          <polygon points="37,17 34,8 27,15" fill={palette.ear} />
+          <ellipse cx="24" cy="26" rx="12" ry="11" fill={palette.body} />
+          <circle cx="18.5" cy="24" r="3.6" fill="#0f172a" opacity="0.2" />
+          <circle cx="29.5" cy="24" r="3.6" fill="#0f172a" opacity="0.2" />
+          <circle cx="18.5" cy="24" r="2.2" fill={palette.eye} />
+          <circle cx="29.5" cy="24" r="2.2" fill={palette.eye} />
+          <polygon points="22,26 26,26 24,31" fill="#f59e0b" />
+        </g>
+      )}
+
+      {characterId === 'ASHE' && (
+        <g>
+          {/* Fiery ember phoenix/drake */}
+          <path d="M16 14 L20 6 L24 12 L28 6 L32 14 Z" fill={palette.ear} />
+          <ellipse cx="24" cy="26" rx="11.5" ry="10.5" fill={palette.body} />
+          <circle cx="19" cy="24" r="2.3" fill={palette.eye} />
+          <circle cx="29" cy="24" r="2.3" fill={palette.eye} />
+          <path d="M19 30 q5 3 10 0" fill="none" stroke={palette.ear} strokeWidth="2" strokeLinecap="round" />
+        </g>
+      )}
+
+      {characterId === 'DREAD' && (
+        <g>
+          {/* Armored earth tortoise */}
+          <path d="M10 26 C10 13 38 13 38 26 Z" fill={palette.ear} stroke="#1c1917" strokeWidth="1.4" />
+          <ellipse cx="24" cy="28" rx="12" ry="9" fill={palette.body} />
+          <circle cx="19" cy="26" r="2.2" fill={palette.eye} />
+          <circle cx="29" cy="26" r="2.2" fill={palette.eye} />
+          <path d="M20 31.5 h8" stroke={palette.eye} strokeWidth="1.8" strokeLinecap="round" />
         </g>
       )}
     </svg>

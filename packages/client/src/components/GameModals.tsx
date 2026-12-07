@@ -3,9 +3,10 @@ import { motion } from 'framer-motion';
 import {
   canAffordCost,
   CHARACTER_BY_ID,
+  getActiveHexTiles,
   getAdjacentHexIds,
   getCardDef,
-  getConvertedResourceForFalena,
+  getConversionOutputs,
   HEX_BY_ID,
   HEX_TILES,
   isGem,
@@ -18,6 +19,7 @@ import type {
   AttackSpellCardDef,
   ClientGameState,
   ConversionSpellCardDef,
+  ExpansionId,
   GameAction,
   HexId,
 } from '@umbra-hex/engine';
@@ -69,8 +71,8 @@ export function CounterspellModal({
   );
 
   const selectedCard = eligibleCards.find((c) => c.instanceId === selectedCtrId);
-  const needsPassoHex = selectedCard?.cardId === 'CTR_PASSO_DOMBRA';
-  const adjHexes = getAdjacentHexIds(self.hexId);
+  const needsFugaHex = selectedCard?.cardId === 'CTR_FUGA';
+  const adjHexes = getAdjacentHexIds(self.hexId, state.activeHexIds);
   const seconds = (remainingMs / 1000).toFixed(1);
   const pct = Math.min(100, (remainingMs / 10_000) * 100);
 
@@ -125,11 +127,11 @@ export function CounterspellModal({
           ))}
         </div>
 
-        {/* Adjacent hex chooser for Passo d'Ombra */}
-        {needsPassoHex && (
+        {/* Adjacent hex chooser for Fuga! */}
+        {needsFugaHex && (
           <div className="rounded-xl bg-black/40 border border-fuchsia-400/35 p-3 space-y-2">
             <div className="text-xs font-bold text-fuchsia-200">
-              Scegli la tessera adiacente verso cui spostarti con Passo d&apos;Ombra:
+              Scegli la tessera adiacente verso cui fuggire con Fuga! (subirai comunque i DANNI):
             </div>
             <div className="flex flex-wrap gap-2">
               {adjHexes.map((hexId) => (
@@ -162,12 +164,12 @@ export function CounterspellModal({
           </button>
           <button
             type="button"
-            disabled={!selectedCtrId || (needsPassoHex && !passoDest)}
+            disabled={!selectedCtrId || (needsFugaHex && !passoDest)}
             onClick={() =>
               onDispatch({
                 type: 'RESPOND_COUNTERSPELL',
                 counterspellInstanceId: selectedCtrId,
-                ...(needsPassoHex && passoDest ? { destinationHexId: passoDest } : {}),
+                ...(needsFugaHex && passoDest ? { destinationHexId: passoDest } : {}),
               })
             }
             className="px-6 py-2.5 rounded-xl text-sm font-extrabold bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 disabled:opacity-40 cursor-pointer shadow-lg"
@@ -330,21 +332,35 @@ export function CastSpellModal({
   const def = getCardDef(cardId);
   const self = state.players.find((p) => p.id === selfPlayerId)!;
   const [tierIndex, setTierIndex] = useState(0);
+  const [selectedMultiHexes, setSelectedMultiHexes] = useState<HexId[]>([]);
   const [sourcePoolItemId, setSourcePoolItemId] = useState<string | null>(null);
+  const [secondSourcePoolItemId, setSecondSourcePoolItemId] = useState<string | null>(null);
   const [targetGemColor, setTargetGemColor] = useState<'RED_GEM' | 'BLUE_GEM'>('RED_GEM');
+  const [targetOrbColor, setTargetOrbColor] = useState<'RED_ORB' | 'BLUE_ORB'>('RED_ORB');
+  const [ravenSpendOrb, setRavenSpendOrb] = useState(false);
 
   if (def.kind === 'ATTACK_SPELL') {
     const atk = def as AttackSpellCardDef;
     const selectedTier = atk.tiers[tierIndex] ?? atk.tiers[0]!;
     const affordable = canAffordCost(state.turn.resourcePool, selectedTier.cost);
+    const maxTargets = selectedTier.maxTargets ?? 1;
     const validOpponents = state.players.filter(
       (p) => !p.eliminated && p.id !== self.id && isHexInRange(self.hexId, p.hexId, atk.range),
     );
-    const validHexes = HEX_TILES.filter(
+    const activeTiles = state.activeHexIds.map((id) => HEX_BY_ID[id]);
+    const validHexes = activeTiles.filter(
       (t) =>
         isHexInRange(self.hexId, t.id, atk.range) &&
         state.players.some((p) => !p.eliminated && p.id !== self.id && p.hexId === t.id),
     );
+
+    const toggleMultiHex = (hexId: HexId) => {
+      setSelectedMultiHexes((prev) => {
+        if (prev.includes(hexId)) return prev.filter((h) => h !== hexId);
+        if (prev.length >= maxTargets) return [...prev.slice(1), hexId];
+        return [...prev, hexId];
+      });
+    };
 
     return (
       <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
@@ -362,7 +378,15 @@ export function CastSpellModal({
           {atk.tiers.length > 1 && (
             <div className="space-y-1.5">
               <div className="text-xs font-bold text-slate-200">Scegli potenza / spesa:</div>
-              <div className="grid grid-cols-3 gap-2">
+              <div
+                className={`grid gap-2 ${
+                  atk.tiers.length >= 4
+                    ? 'grid-cols-4'
+                    : atk.tiers.length === 3
+                      ? 'grid-cols-3'
+                      : 'grid-cols-2'
+                }`}
+              >
                 {atk.tiers.map((tier, idx) => {
                   const canPay = canAffordCost(state.turn.resourcePool, tier.cost);
                   return (
@@ -370,7 +394,10 @@ export function CastSpellModal({
                       key={idx}
                       type="button"
                       disabled={!canPay}
-                      onClick={() => setTierIndex(idx)}
+                      onClick={() => {
+                        setTierIndex(idx);
+                        setSelectedMultiHexes((prev) => prev.slice(0, tier.maxTargets ?? 1));
+                      }}
                       className={`p-2 rounded-xl border text-xs font-bold transition-all cursor-pointer disabled:opacity-35 ${
                         tierIndex === idx
                           ? 'bg-rose-500/30 border-rose-400 text-white'
@@ -378,7 +405,11 @@ export function CastSpellModal({
                       }`}
                     >
                       <div>{idx + 1} Gemm{idx === 0 ? 'a' : 'e'}</div>
-                      <div className="text-rose-300 text-sm">{tier.damage} DANNI</div>
+                      <div className="text-rose-300 text-sm">
+                        {atk.targetMode === 'MULTI_HEX_TILE'
+                          ? `${tier.damage} × ${tier.maxTargets ?? 1} Es.`
+                          : `${tier.damage} DANNI`}
+                      </div>
                     </button>
                   );
                 })}
@@ -421,6 +452,60 @@ export function CastSpellModal({
                     </span>
                   </button>
                 ))
+              )}
+            </div>
+          ) : atk.targetMode === 'MULTI_HEX_TILE' ? (
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-slate-200">
+                Seleziona fino a {maxTargets} tesser{maxTargets === 1 ? 'a' : 'e'} esagono bersaglio ({selectedMultiHexes.length}/{maxTargets}):
+              </div>
+              {validHexes.length === 0 ? (
+                <div className="p-3 rounded-xl bg-black/40 text-xs text-slate-400">
+                  Nessuna tessera con avversari entro gittata ({atk.range}).
+                </div>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    {validHexes.map((tile) => {
+                      const enemies = state.players
+                        .filter((p) => !p.eliminated && p.id !== self.id && p.hexId === tile.id)
+                        .map((p) => p.name)
+                        .join(', ');
+                      const selected = selectedMultiHexes.includes(tile.id);
+                      return (
+                        <button
+                          key={tile.id}
+                          type="button"
+                          onClick={() => toggleMultiHex(tile.id)}
+                          className={`w-full flex items-center justify-between p-2.5 rounded-xl border text-xs font-bold cursor-pointer transition-all ${
+                            selected
+                              ? 'bg-rose-500/40 border-rose-300 text-white shadow'
+                              : 'bg-rose-500/15 border-rose-400/35 text-slate-200 hover:bg-rose-500/25'
+                          }`}
+                        >
+                          <span>{tile.name}</span>
+                          <span className="text-rose-200">Colpisce: {enemies}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={selectedMultiHexes.length === 0}
+                    onClick={() => {
+                      onDispatch({
+                        type: 'CAST_ATTACK_SPELL',
+                        spellInstanceId,
+                        tierIndex,
+                        targetHexIds: selectedMultiHexes,
+                      });
+                      onClose();
+                    }}
+                    className="w-full py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-40 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    Lancia su {selectedMultiHexes.length} tesser{selectedMultiHexes.length === 1 ? 'a' : 'e'} ({selectedTier.damage} DANNI ciascuna)
+                  </button>
+                </>
               )}
             </div>
           ) : (
@@ -466,20 +551,92 @@ export function CastSpellModal({
 
   if (def.kind === 'CONVERSION_SPELL') {
     const conv = def as ConversionSpellCardDef;
+    const needsTwoInputs =
+      conv.conversionKind === 'TWO_GEMS_TO_SHADOW' ||
+      conv.conversionKind === 'TWO_ORBS_TO_SHADOW' ||
+      conv.conversionKind === 'TWO_ORBS_TO_GEM_FORTIFY';
+
+    const needsGemChoice =
+      conv.conversionKind === 'CURSED_TO_GEM' ||
+      conv.conversionKind === 'SHADOW_TO_TWO_GEMS' ||
+      conv.conversionKind === 'SHADOW_TO_GEM_CLEAR_SCORCH' ||
+      conv.conversionKind === 'TWO_ORBS_TO_GEM_FORTIFY' ||
+      conv.conversionKind === 'SHADOW_TO_GEM_FORTIFY';
+
+    const needsOrbChoice = conv.conversionKind === 'SHADOW_TO_TWO_ORBS';
+
     const validItems = state.turn.resourcePool.filter((i) => {
       switch (conv.conversionKind) {
         case 'CURSED_TO_GEM':
           return i.resource === 'CURSED_CRYSTAL';
+        case 'GEM_TO_ORB':
+        case 'DUPLICATE_GEM':
+        case 'TWO_GEMS_TO_SHADOW':
+        case 'GEM_TO_ORB_CLEAR_ADJ_SCORCH':
+          return isGem(i.resource);
+        case 'ORB_TO_GEM':
+        case 'DUPLICATE_ORB':
+        case 'TWO_ORBS_TO_SHADOW':
+        case 'TWO_ORBS_TO_GEM_FORTIFY':
+          return isOrb(i.resource);
+        case 'GEM_SWAP':
+          return i.resource === 'RED_GEM' || i.resource === 'BLUE_GEM';
         case 'ORB_SWAP':
           return i.resource === 'RED_ORB' || i.resource === 'BLUE_ORB';
         case 'BLUE_ORB_GEM_SWAP':
           return i.resource === 'BLUE_ORB' || i.resource === 'BLUE_GEM';
         case 'RED_ORB_GEM_SWAP':
           return i.resource === 'RED_ORB' || i.resource === 'RED_GEM';
-        case 'DUPLICATE_GEM':
-          return isGem(i.resource);
+        case 'DUPLICATE_SHADOW':
+        case 'SHADOW_TO_TWO_GEMS':
+        case 'SHADOW_TO_TWO_ORBS':
+        case 'SHADOW_TO_GEM_CLEAR_SCORCH':
+        case 'SHADOW_TO_GEM_FORTIFY':
+          return i.resource === 'SHADOW_FRAGMENT';
       }
     });
+
+    const selectedItem = validItems.find((i) => i.id === sourcePoolItemId) ?? null;
+    const selectedSecond = needsTwoInputs
+      ? validItems.find((i) => i.id === secondSourcePoolItemId && i.id !== sourcePoolItemId) ?? null
+      : null;
+    const chosenTarget = needsGemChoice
+      ? targetGemColor
+      : needsOrbChoice
+        ? targetOrbColor
+        : undefined;
+    const hasRaven = self.companion?.cardId === 'COMP_CORVO_CURATIVO';
+    const canOfferRaven = (() => {
+      if (!hasRaven || self.hp >= self.maxHp || !selectedItem) return false;
+      if (needsTwoInputs && !selectedSecond) return false;
+      const outputs =
+        getConversionOutputs(conv.conversionKind, selectedItem.resource, chosenTarget) ?? [];
+      const otherOrb = state.turn.resourcePool.some(
+        (p) => p.id !== selectedItem.id && p.id !== selectedSecond?.id && isOrb(p.resource),
+      );
+      return otherOrb || outputs.some((r) => isOrb(r));
+    })();
+
+    const toggleConvItem = (itemId: string) => {
+      setRavenSpendOrb(false);
+      if (!needsTwoInputs) {
+        setSourcePoolItemId(itemId);
+        return;
+      }
+      if (sourcePoolItemId === itemId) {
+        setSourcePoolItemId(secondSourcePoolItemId);
+        setSecondSourcePoolItemId(null);
+      } else if (secondSourcePoolItemId === itemId) {
+        setSecondSourcePoolItemId(null);
+      } else if (!sourcePoolItemId) {
+        setSourcePoolItemId(itemId);
+      } else {
+        setSecondSourcePoolItemId(itemId);
+      }
+    };
+
+    const enoughValid = needsTwoInputs ? validItems.length >= 2 : validItems.length >= 1;
+    const canConfirm = Boolean(sourcePoolItemId && (!needsTwoInputs || secondSourcePoolItemId));
 
     return (
       <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
@@ -494,31 +651,42 @@ export function CastSpellModal({
           </div>
           <p className="text-xs text-slate-300">{conv.description}</p>
 
-          {validItems.length === 0 ? (
+          {!enoughValid ? (
             <div className="p-3 rounded-xl bg-black/40 text-xs text-slate-400">
-              Nessuna risorsa compatibile nella tua Riserva.
+              {needsTwoInputs
+                ? 'Servono almeno 2 risorse compatibili nella tua Riserva.'
+                : 'Nessuna risorsa compatibile nella tua Riserva.'}
             </div>
           ) : (
             <div className="space-y-3">
+              {needsTwoInputs && (
+                <div className="text-[11px] text-teal-200 font-semibold">
+                  Seleziona 2 risorse da convertire ({(sourcePoolItemId ? 1 : 0) + (secondSourcePoolItemId ? 1 : 0)}/2):
+                </div>
+              )}
               <div className="flex flex-wrap gap-2">
-                {validItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setSourcePoolItemId(item.id)}
-                    className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
-                      sourcePoolItemId === item.id
-                        ? 'bg-teal-500/30 border-teal-300 text-white'
-                        : 'bg-black/35 border-white/15 text-slate-200'
-                    }`}
-                  >
-                    <ResourceIcon kind={item.resource} size={18} />
-                    {RESOURCE_LABELS_IT[item.resource]}
-                  </button>
-                ))}
+                {validItems.map((item) => {
+                  const isPicked =
+                    sourcePoolItemId === item.id || secondSourcePoolItemId === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => toggleConvItem(item.id)}
+                      className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                        isPicked
+                          ? 'bg-teal-500/30 border-teal-300 text-white'
+                          : 'bg-black/35 border-white/15 text-slate-200'
+                      }`}
+                    >
+                      <ResourceIcon kind={item.resource} size={18} />
+                      {RESOURCE_LABELS_IT[item.resource]}
+                    </button>
+                  );
+                })}
               </div>
 
-              {conv.conversionKind === 'CURSED_TO_GEM' && (
+              {needsGemChoice && (
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-slate-300">Converti in:</span>
                   {(['RED_GEM', 'BLUE_GEM'] as const).map((g) => (
@@ -539,18 +707,55 @@ export function CastSpellModal({
                 </div>
               )}
 
+              {conv.conversionKind === 'SHADOW_TO_TWO_ORBS' && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-slate-300">Converti in 2×:</span>
+                  {(['RED_ORB', 'BLUE_ORB'] as const).map((o) => (
+                    <button
+                      key={o}
+                      type="button"
+                      onClick={() => setTargetOrbColor(o)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer flex items-center gap-1 ${
+                        targetOrbColor === o
+                          ? 'bg-teal-500/35 border-teal-300 text-white'
+                          : 'bg-black/30 border-white/10 text-slate-300'
+                      }`}
+                    >
+                      <ResourceIcon kind={o} size={15} />
+                      {RESOURCE_LABELS_IT[o]}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {canOfferRaven && (
+                <label className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-xs text-emerald-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ravenSpendOrb}
+                    onChange={(e) => setRavenSpendOrb(e.target.checked)}
+                    className="accent-emerald-400"
+                  />
+                  <span>
+                    <strong>Corvo Curativo:</strong> spendi 1 Sfera per recuperare +1 PS ({self.hp} &rarr; {Math.min(self.maxHp, self.hp + 1)})
+                  </span>
+                </label>
+              )}
+
               <button
                 type="button"
-                disabled={!sourcePoolItemId}
+                disabled={!canConfirm}
                 onClick={() => {
                   if (!sourcePoolItemId) return;
                   onDispatch({
                     type: 'CAST_CONVERSION_SPELL',
                     spellInstanceId,
                     sourcePoolItemId,
-                    ...(conv.conversionKind === 'CURSED_TO_GEM'
-                      ? { targetResource: targetGemColor }
+                    ...(needsTwoInputs && secondSourcePoolItemId
+                      ? { secondSourcePoolItemId }
                       : {}),
+                    ...(chosenTarget ? { targetResource: chosenTarget } : {}),
+                    ...(canOfferRaven && ravenSpendOrb ? { ravenSpendOrb: true } : {}),
                   });
                   onClose();
                 }}
@@ -655,65 +860,71 @@ export function CollectChoiceModal({
 }
 
 /**
- * Companion Active Ability Pool Picker (Idra / Falena / Gufo).
+ * Polpo Occulto (Occult Octo) Protect Bonus Target Modal.
  */
-export function CompanionAbilityModal({
+export function OctoProtectModal({
   state,
-  ability,
+  selfPlayerId,
   onClose,
   onDispatch,
 }: {
   state: ClientGameState;
-  ability: 'IDRA_GAIN_AP' | 'GUFO_REROLL' | 'FALENA_CONVERT';
+  selfPlayerId: string;
   onClose: () => void;
   onDispatch: (action: GameAction) => void;
 }) {
-  const validItems = state.turn.resourcePool.filter((i) => {
-    if (ability === 'IDRA_GAIN_AP') return isOrb(i.resource);
-    if (ability === 'FALENA_CONVERT') return getConvertedResourceForFalena(i.resource) !== null;
-    return i.source === 'DIE' && i.resource !== 'CURSED_CRYSTAL';
-  });
-
-  const titles = {
-    IDRA_GAIN_AP: 'Idra Repentina — Spendi 1 Sfera per +1 PA',
-    GUFO_REROLL: 'Gufo d\'Ombra — Scegli 1 dado da ritirare gratis',
-    FALENA_CONVERT: 'Falena del Vuoto — Trasforma 1 Sfera in Gemma',
-  };
+  const self = state.players.find((p) => p.id === selfPlayerId)!;
+  const occupiedAdjacent = getAdjacentHexIds(self.hexId, state.activeHexIds).filter((hexId) =>
+    state.players.some((p) => !p.eliminated && p.id !== self.id && p.hexId === hexId),
+  );
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="max-w-md w-full rounded-2xl border border-fuchsia-400/50 bg-[#150e24] p-5 space-y-4">
+      <div className="max-w-md w-full rounded-2xl border border-fuchsia-400/60 bg-[#150e24] p-5 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between">
-          <h3 className="font-display text-base font-bold text-white">{titles[ability]}</h3>
+          <div className="flex items-center gap-2 text-fuchsia-300 font-display font-bold text-lg">
+            <Zap className="w-5 h-5" />
+            Polpo Occulto — Proteggi + 1 DANNO
+          </div>
           <button type="button" onClick={onClose} className="text-slate-400 hover:text-white cursor-pointer">
             <X className="w-5 h-5" />
           </button>
         </div>
-
-        {validItems.length === 0 ? (
-          <p className="text-xs text-slate-400">Nessuna risorsa valida nella tua Riserva.</p>
-        ) : (
-          <div className="flex flex-wrap gap-2">
-            {validItems.map((item) => (
+        <p className="text-xs text-slate-300">
+          Rimuovi 1 Cristallo Maledetto e scegli una tessera esagono adiacente a cui infliggere 1 DANNO:
+        </p>
+        <div className="space-y-2">
+          {occupiedAdjacent.map((hexId) => {
+            const enemies = state.players
+              .filter((p) => !p.eliminated && p.id !== self.id && p.hexId === hexId)
+              .map((p) => p.name)
+              .join(', ');
+            return (
               <button
-                key={item.id}
+                key={hexId}
                 type="button"
                 onClick={() => {
-                  onDispatch({
-                    type: 'USE_COMPANION_ABILITY',
-                    ability,
-                    poolItemId: item.id,
-                  });
+                  onDispatch({ type: 'PROTECT', targetHexId: hexId });
                   onClose();
                 }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-fuchsia-500/20 border border-fuchsia-400/45 hover:bg-fuchsia-500/35 text-xs font-bold text-white cursor-pointer"
+                className="w-full flex items-center justify-between p-2.5 rounded-xl bg-fuchsia-500/20 border border-fuchsia-400/45 hover:bg-fuchsia-500/35 text-xs font-bold text-white cursor-pointer"
               >
-                <ResourceIcon kind={item.resource} size={18} />
-                {RESOURCE_LABELS_IT[item.resource]}
+                <span>{HEX_BY_ID[hexId].name}</span>
+                <span className="text-fuchsia-200">1 DANNO a: {enemies}</span>
               </button>
-            ))}
-          </div>
-        )}
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            onDispatch({ type: 'PROTECT' });
+            onClose();
+          }}
+          className="w-full py-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 text-xs font-bold cursor-pointer"
+        >
+          Proteggi senza colpire
+        </button>
       </div>
     </div>
   );
@@ -764,10 +975,41 @@ export function NuzzleModal({
 /**
  * Italian Rules Reference Modal (Carta Consultazione + Tessere Esagono).
  */
-export function RulesModal({ onClose }: { onClose: () => void }) {
+export function RulesModal({
+  onClose,
+  enabledExpansions = [],
+}: {
+  onClose: () => void;
+  enabledExpansions?: readonly ExpansionId[];
+}) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const displayedTiles =
+    enabledExpansions.length > 0 ? getActiveHexTiles(enabledExpansions) : HEX_TILES;
+  const showIce = enabledExpansions.length === 0 || enabledExpansions.includes('ICE_STORM');
+  const showMolten = enabledExpansions.length === 0 || enabledExpansions.includes('MOLTEN_ROCK');
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="max-w-2xl w-full max-h-[85vh] overflow-y-auto rounded-2xl border border-purple-400/50 bg-[#140e24] p-6 space-y-5 shadow-2xl">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Carta Consultazione"
+      onClick={onClose}
+      className="fixed inset-0 z-40 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="max-w-2xl w-full max-h-[85vh] overflow-y-auto rounded-2xl border border-purple-400/50 bg-[#140e24] p-6 space-y-5 shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <div className="flex items-center gap-2 font-display text-xl font-bold text-white">
             <BookOpen className="w-5 h-5 text-fuchsia-300" />
@@ -794,12 +1036,48 @@ export function RulesModal({ onClose }: { onClose: () => void }) {
           </ul>
         </div>
 
+        {(showIce || showMolten) && (
+          <div className="space-y-2 text-xs text-slate-300 leading-relaxed">
+            <h4 className="font-bold uppercase tracking-wider text-cyan-300">
+              Meccaniche delle Espansioni
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {showIce && (
+                <div className="p-2.5 rounded-xl bg-cyan-950/35 border border-cyan-400/30 space-y-1">
+                  <div className="font-display font-bold text-cyan-200">
+                    ❄️ Tempesta di Ghiaccio (5–6 Giocatori)
+                  </div>
+                  <p className="text-[11px]">
+                    <strong>Congelato:</strong> Non puoi Viaggiare fino alla fine del tuo turno.
+                  </p>
+                  <p className="text-[11px]">
+                    <strong>Stordito:</strong> Tiri 4 dadi invece di 5 all&apos;inizio del prossimo turno (se stordito durante il tuo turno, perdi subito 1 risorsa).
+                  </p>
+                </div>
+              )}
+              {showMolten && (
+                <div className="p-2.5 rounded-xl bg-orange-950/35 border border-orange-400/30 space-y-1">
+                  <div className="font-display font-bold text-orange-200">
+                    🔥 Roccia Fusa (fino a 8 Giocatori)
+                  </div>
+                  <p className="text-[11px]">
+                    <strong>Bruciatura (2&rarr;1):</strong> Una tessera bruciata infligge 1 DANNO all&apos;applicazione, entrando e a fine turno (scongela invece di infliggere 1 DANNO ai nemici Congelati).
+                  </p>
+                  <p className="text-[11px]">
+                    <strong>Fortificazione (2&rarr;1):</strong> Riduce di 1 i prossimi DANNI riducibili subiti.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="space-y-2 text-xs">
           <h4 className="font-bold uppercase tracking-wider text-emerald-300">
-            Le 7 Tessere Esagono
+            Le {displayedTiles.length} Tessere Esagono
           </h4>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {HEX_TILES.map((t) => (
+            {displayedTiles.map((t) => (
               <div key={t.id} className="p-2.5 rounded-xl bg-black/35 border border-white/10">
                 <div className="font-display font-bold text-white" style={{ color: t.themeColor }}>
                   {t.name}

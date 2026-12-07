@@ -68,6 +68,10 @@ export function projectStateForPlayer(
       eliminated: p.eliminated,
       spellBook: projectedSpellBook,
       companion: p.companion,
+      frozen: p.frozen,
+      stunned: p.stunned,
+      fortifyCharges: p.fortifyCharges,
+      asheReviveUsed: p.asheReviveUsed,
     };
   });
 
@@ -91,6 +95,7 @@ export function projectStateForPlayer(
       targetMode: state.pendingAttack.targetMode,
       targetPlayerId: state.pendingAttack.targetPlayerId,
       targetHexId: state.pendingAttack.targetHexId,
+      targetHexIds: state.pendingAttack.targetHexIds,
       baseDamage: state.pendingAttack.baseDamage,
       currentResponderId,
       eligibleCounterspellInstanceIds,
@@ -99,6 +104,9 @@ export function projectStateForPlayer(
   }
 
   return {
+    enabledExpansions: state.enabledExpansions,
+    activeHexIds: state.activeHexIds,
+    scorchedHexes: state.scorchedHexes,
     phase: state.phase,
     selfPlayerId: recipientPlayerId,
     players: projectedPlayers,

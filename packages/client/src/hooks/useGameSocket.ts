@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import type { CharacterId, ClientGameState, GameAction } from '@umbra-hex/engine';
+import type { CharacterId, ClientGameState, ExpansionId, GameAction } from '@umbra-hex/engine';
 import type {
   ActionAck,
   ClientToServerEvents,
@@ -237,6 +237,15 @@ export function useGameSocket() {
     [pushToast],
   );
 
+  const setExpansions = useCallback(
+    (enabledExpansions: readonly ExpansionId[]) => {
+      socketRef.current?.emit('lobby:setExpansions', { enabledExpansions }, (res) => {
+        if (!res.ok) pushToast('error', res.message);
+      });
+    },
+    [pushToast],
+  );
+
   const addBot = useCallback(() => {
     socketRef.current?.emit('lobby:addBot', (res) => {
       if (!res.ok) pushToast('error', res.message);
@@ -305,6 +314,7 @@ export function useGameSocket() {
     createRoom,
     joinRoom,
     selectCharacter,
+    setExpansions,
     addBot,
     removeBot,
     startGame,

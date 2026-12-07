@@ -74,6 +74,8 @@ export function DiceTray({
 }: DiceTrayProps) {
   const activePlayer = state.players.find((p) => p.id === state.turn.activePlayerId);
   const currentTile = activePlayer ? HEX_BY_ID[activePlayer.hexId] : null;
+  const canRerollCursed = activePlayer?.companion?.cardId === 'COMP_PROCIONE_MALEDETTO';
+  const hasSwampMonster = activePlayer?.companion?.cardId === 'COMP_MOSTRO_PALUDE';
   const ap = state.turn.actionPoints;
   const cursedCount = state.turn.resourcePool.filter(
     (i) => i.resource === 'CURSED_CRYSTAL',
@@ -107,11 +109,28 @@ export function DiceTray({
             </span>
           </div>
 
-          <div className="text-xs text-slate-300">
+          <div className="text-xs text-slate-300 flex items-center gap-2 flex-wrap">
             <span className="font-bold text-white">Riserva</span>
+            {activePlayer?.frozen && (
+              <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-[10px] font-bold text-sky-200">
+                ❄️ Congelato
+              </span>
+            )}
+            {activePlayer?.stunned && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[10px] font-bold text-amber-200">
+                ⚡ Stordito
+              </span>
+            )}
+            {(activePlayer?.fortifyCharges ?? 0) > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-400/50 text-[10px] font-bold text-orange-200">
+                🛡️ Fortificato ×{activePlayer!.fortifyCharges}
+              </span>
+            )}
             {rerollMode && (
-              <span className="ml-2 text-emerald-300 font-semibold">
-                Seleziona i dadi da ritirare (no Cristalli Maledetti)
+              <span className="text-emerald-300 font-semibold">
+                {canRerollCursed
+                  ? 'Seleziona i dadi da ritirare (Procione Maledetto: anche Cristalli Maledetti!)'
+                  : 'Seleziona i dadi da ritirare (no Cristalli Maledetti)'}
               </span>
             )}
           </div>
@@ -124,7 +143,7 @@ export function DiceTray({
           ) : (
             state.turn.resourcePool.map((item, idx) => {
               const isCursed = item.resource === 'CURSED_CRYSTAL';
-              const isRerollable = item.source === 'DIE' && !isCursed;
+              const isRerollable = item.source === 'DIE' && (!isCursed || canRerollCursed);
               const selected = selectedRerollIds.includes(item.id);
               const isToken = item.source === 'TOKEN';
               return (
@@ -148,7 +167,13 @@ export function DiceTray({
                   onClick={() => rerollMode && isRerollable && onToggleDieForReroll(item.id)}
                   title={`${RESOURCE_LABELS_IT[item.resource]} (${
                     item.source === 'DIE' ? `Dado ${item.dieColor}` : 'Segnalino'
-                  })${isCursed ? ' — Bloccato: non ripetibile! Usa Proteggi (1 PA).' : ''}`}
+                  })${
+                    isCursed
+                      ? canRerollCursed
+                        ? ' — Ripetibile grazie a Procione Maledetto!'
+                        : ' — Bloccato: non ripetibile! Usa Proteggi (1 PA).'
+                      : ''
+                  }`}
                   className={`relative w-10 h-10 ${
                     isToken ? 'rounded-full' : 'rounded-xl'
                   } border-2 flex flex-col items-center justify-center transition-transform ${getDieFaceStyle(
@@ -161,7 +186,7 @@ export function DiceTray({
                   }`}
                 >
                   <ResourceIcon kind={item.resource} size={23} />
-                  {isCursed && (
+                  {isCursed && !canRerollCursed && (
                     <Lock className="w-3.5 h-3.5 text-rose-300 absolute -top-1.5 -right-1.5 bg-zinc-950 rounded-full p-0.5 border border-rose-500/70" />
                   )}
                   {isToken && (
@@ -180,8 +205,12 @@ export function DiceTray({
       <div className="flex items-center gap-1.5 flex-wrap pt-1.5 border-t border-white/10">
         <button
           type="button"
-          disabled={!isMyTurn || ap < 1}
-          title={disabledReason('ap') ?? 'Muovi la tua pedina su una tessera adiacente (1 PA)'}
+          disabled={!isMyTurn || ap < 1 || Boolean(activePlayer?.frozen)}
+          title={
+            activePlayer?.frozen
+              ? 'Sei Congelato! Non puoi Viaggiare in questo turno.'
+              : disabledReason('ap') ?? 'Muovi la tua pedina su una tessera adiacente (1 PA)'
+          }
           onClick={onToggleTravel}
           className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
             travelMode
@@ -190,7 +219,11 @@ export function DiceTray({
           }`}
         >
           <Compass className="w-3.5 h-3.5" />
-          {travelMode ? 'Scegli Esagono...' : 'Viaggia (1 PA)'}
+          {activePlayer?.frozen
+            ? 'Congelato'
+            : travelMode
+              ? 'Scegli Esagono...'
+              : 'Viaggia (1 PA)'}
         </button>
 
         {!rerollMode ? (
@@ -227,7 +260,12 @@ export function DiceTray({
         <button
           type="button"
           disabled={!isMyTurn || ap < 1 || cursedCount === 0}
-          title={disabledReason('cursed') ?? 'Rimuovi 1 Cristallo Maledetto dalla Riserva (1 PA)'}
+          title={
+            disabledReason('cursed') ??
+            (hasSwampMonster
+              ? 'Rimuovi TUTTI i Cristalli Maledetti dalla Riserva (Mostro della Palude, 1 PA)'
+              : 'Rimuovi 1 Cristallo Maledetto dalla Riserva (1 PA)')
+          }
           onClick={onProtect}
           className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
             cursedCount > 0 && isMyTurn

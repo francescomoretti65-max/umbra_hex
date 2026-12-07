@@ -7,6 +7,7 @@ import { RangeMiniHex, ResourceIcon } from './Icons';
 
 function expandCost(cost: ResourceCost): CostResourceKind[] {
   const keys: CostResourceKind[] = [
+    'CURSED_CRYSTAL',
     'SHADOW_FRAGMENT',
     'RED_GEM',
     'BLUE_GEM',
@@ -53,21 +54,27 @@ export function CardView({
     return (
       <div
         className={`relative rounded-xl border-2 border-amber-500/60 bg-gradient-to-br from-[#6b3410] via-[#451d08] to-[#2b1005] flex flex-col items-center justify-center text-center select-none card-elevation overflow-hidden ${
-          compact ? 'w-14 h-20 p-1' : 'w-full min-w-[132px] max-w-[168px] h-[182px] p-3'
+          compact
+            ? 'w-14 h-20 p-1'
+            : zoom
+              ? 'w-[192px] h-[222px] p-4'
+              : 'w-full min-w-[132px] max-w-[168px] h-[170px] p-3'
         }`}
         title="Controincantesimo coperto"
       >
         {/* Filigree inner frame */}
         <div className="absolute inset-1.5 rounded-lg border border-amber-300/35 pointer-events-none" />
-        <div className="w-9 h-9 rounded-full border-2 border-amber-300/60 bg-amber-500/20 flex items-center justify-center mb-1.5 shadow-inner">
-          <EyeOff className="w-4 h-4 text-amber-200" />
+        <div className="w-10 h-10 rounded-full border-2 border-amber-300/60 bg-amber-500/20 flex items-center justify-center mb-2 shadow-inner">
+          <EyeOff className="w-5 h-5 text-amber-200" />
         </div>
         {!compact && (
           <>
-            <span className="font-display text-[10px] font-extrabold tracking-widest text-amber-100 uppercase">
-              Controincantesimo
+            <span className="font-display text-[10.5px] font-extrabold tracking-widest text-amber-100 uppercase leading-snug">
+              Controincantesimo Coperto
             </span>
-            <span className="text-[9px] text-amber-200/75 mt-0.5 italic">Coperto</span>
+            <span className="mt-1.5 px-2 py-0.5 rounded-full bg-amber-950/80 border border-amber-400/45 text-[9px] font-bold uppercase tracking-wider text-amber-200">
+              Segreto
+            </span>
           </>
         )}
       </div>
@@ -310,7 +317,11 @@ export function CardView({
             {def.kind === 'ATTACK_SPELL' ? (
               <>
                 <span className="text-[7.5px] font-extrabold uppercase tracking-wide text-rose-800 bg-rose-100 border border-rose-300 px-1.5 py-0.5 rounded">
-                  {def.targetMode === 'HEX_TILE' ? 'Esagono' : '1 Nemico'}
+                  {def.targetMode === 'MULTI_HEX_TILE'
+                    ? '1–3 Esagoni'
+                    : def.targetMode === 'HEX_TILE'
+                      ? 'Esagono'
+                      : '1 Nemico'}
                 </span>
                 <RangeMiniHex pattern={def.range} size={32} />
               </>

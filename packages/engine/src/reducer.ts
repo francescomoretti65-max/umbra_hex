@@ -5,17 +5,16 @@ import {
 import {
   BASE_FORM_SHADOW_CAP,
   CHARACTER_BY_ID,
-  SHADOW_FORM_SHADOW_CAP,
 } from './characters.js';
 import {
+  getAdjacentHexIds,
   HEX_BY_ID,
   hexIdDistance,
-  isHexInRange,
 } from './hex.js';
 import { getEligibleCounterspellIds } from './projection.js';
 import {
   canAffordCost,
-  getConvertedResourceForFalena,
+  isGem,
   removePoolItems,
   RESOURCE_LABELS_IT,
   rollDieFace,
@@ -38,10 +37,15 @@ import type {
   PoolItem,
   ResourceType,
 } from './types.js';
-import { validateAction } from './validator.js';
+import {
+  getConversionOutputs,
+  isTwoInputConversion,
+  resolveConversionSecondItem,
+  validateAction,
+} from './validator.js';
 
 function getShadowCap(form: 'BASE' | 'SHADOW'): number {
-  return form === 'BASE' ? BASE_FORM_SHADOW_CAP : SHADOW_FORM_SHADOW_CAP;
+  return form === 'BASE' ? BASE_FORM_SHADOW_CAP : 5;
 }
 
 function getClockwisePlayersAfter(
@@ -129,12 +133,221 @@ function updatePlayer(
   };
 }
 
+function healPlayer(
+  state: FullGameState,
+  playerId: string,
+  amount: number,
+  reason: string,
+): FullGameState {
+  if (amount <= 0) return state;
+  const target = state.players.find((p) => p.id === playerId);
+  if (!target || target.eliminated || target.hp >= target.maxHp) return state;
+  const healed = Math.min(target.maxHp - target.hp, amount);
+  let next = updatePlayer(state, playerId, (p) => ({
+    ...p,
+    hp: p.hp + healed,
+  }));
+  next = addEvent(next, {
+    type: 'HEALED',
+    actorId: playerId,
+    message: `${target.name} recupera +${healed} PS (${reason}) — PS: ${target.hp + healed}/${target.maxHp}.`,
+  });
+  return next;
+}
+
+function applyFortify(state: FullGameState, playerId: string, reason: string): FullGameState {
+  const target = state.players.find((p) => p.id === playerId);
+  if (!target || target.eliminated) return state;
+  if (target.fortifyCharges > 0) return state; // Max 1 Fortify token per player
+  let next = updatePlayer(state, playerId, (p) => ({
+    ...p,
+    fortifyCharges: 2,
+  }));
+  next = addEvent(next, {
+    type: 'STATUS_APPLIED',
+    actorId: playerId,
+    message: `${target.name} si Fortifica (2 cariche) grazie a ${reason}!`,
+  });
+  return next;
+}
+
+function applyStatusEffect(
+  state: FullGameState,
+  targetId: string,
+  sourceActorId: string | undefined,
+  status: 'FREEZE' | 'STUN',
+  reason: string,
+): FullGameState {
+  const target = state.players.find((p) => p.id === targetId);
+  if (!target || target.eliminated) return state;
+
+  // Mirror Crab (COMP_GRANCHIO_SPECCHIO): reflects Freeze/Stun back to the attacker!
+  let finalTargetId = targetId;
+  let next = state;
+  if (
+    sourceActorId &&
+    sourceActorId !== targetId &&
+    target.companion?.cardId === 'COMP_GRANCHIO_SPECCHIO'
+  ) {
+    const attacker = state.players.find((p) => p.id === sourceActorId);
+    if (attacker && !attacker.eliminated) {
+      finalTargetId = sourceActorId;
+      next = addEvent(next, {
+        type: 'COMPANION_ABILITY_USED',
+        actorId: targetId,
+        targetId: sourceActorId,
+        message: `Granchio Specchio di ${target.name} riflette ${status === 'FREEZE' ? 'Congelamento' : 'Stordimento'} su ${attacker.name}!`,
+      });
+    }
+  }
+
+  const recipient = next.players.find((p) => p.id === finalTargetId);
+  if (!recipient || recipient.eliminated) return next;
+
+  if (status === 'FREEZE') {
+    if (recipient.frozen) return next;
+    next = updatePlayer(next, finalTargetId, (p) => ({ ...p, frozen: true }));
+    next = addEvent(next, {
+      type: 'STATUS_APPLIED',
+      actorId: sourceActorId,
+      targetId: finalTargetId,
+      message: `${recipient.name} è Congelato (${reason})!`,
+    });
+  } else {
+    if (!recipient.stunned) {
+      next = updatePlayer(next, finalTargetId, (p) => ({ ...p, stunned: true }));
+      next = addEvent(next, {
+        type: 'STATUS_APPLIED',
+        actorId: sourceActorId,
+        targetId: finalTargetId,
+        message: `${recipient.name} è Stordito (${reason})!`,
+      });
+    }
+    // If Stunned during their own turn, remove 1 resource from their Resource Pool
+    if (
+      next.turn.activePlayerId === finalTargetId &&
+      next.turn.resourcePool.length > 0
+    ) {
+      const removed = next.turn.resourcePool[0]!;
+      next = {
+        ...next,
+        turn: {
+          ...next.turn,
+          resourcePool: next.turn.resourcePool.slice(1),
+        },
+      };
+      next = addEvent(next, {
+        type: 'STATUS_APPLIED',
+        actorId: sourceActorId,
+        targetId: finalTargetId,
+        message: `Stordimento rimuove 1 ${RESOURCE_LABELS_IT[removed.resource]} dalla Riserva di ${recipient.name}.`,
+      });
+    }
+  }
+  return next;
+}
+
+function applyScorchToHex(
+  state: FullGameState,
+  hexId: HexId,
+  actorId: string,
+  reason: string,
+): FullGameState {
+  let next = state;
+  const existing = next.scorchedHexes[hexId];
+  const updatedScorched: Partial<Record<HexId, 1 | 2>> = {
+    ...next.scorchedHexes,
+    ...(existing === undefined ? { [hexId]: 2 as const } : {}),
+  };
+  next = {
+    ...next,
+    scorchedHexes: updatedScorched,
+  };
+  next = addEvent(next, {
+    type: 'HEX_SCORCHED',
+    actorId,
+    message: `${HEX_BY_ID[hexId].name} viene Bruciata (${reason})!`,
+  });
+
+  // Deal 1 DMG to each enemy on that tile (cross-expansion: Frozen player thaws instead of taking 1 DMG!)
+  const enemiesOnHex = getClockwisePlayersAfter(
+    next.turnOrder,
+    next.players,
+    actorId,
+  ).filter((id) => {
+    const p = next.players.find((pl) => pl.id === id);
+    return p && !p.eliminated && p.id !== actorId && p.hexId === hexId;
+  });
+
+  for (const oppId of enemiesOnHex) {
+    if (next.phase === 'GAME_OVER') return next;
+    const opp = next.players.find((p) => p.id === oppId);
+    if (!opp || opp.eliminated) continue;
+    if (opp.frozen) {
+      next = updatePlayer(next, oppId, (p) => ({ ...p, frozen: false }));
+      next = addEvent(next, {
+        type: 'DAMAGE_PREVENTED',
+        actorId: oppId,
+        message: `${opp.name} scioglie il proprio Congelamento invece di subire 1 DANNO da Bruciatura!`,
+      });
+    } else {
+      next = applyDamageAndCheckElimination(next, oppId, 1, actorId, `Bruciatura (${reason})`);
+    }
+  }
+
+  // Char Bull (COMP_TORO_CARBONIZZATO): each enemy who owns Char Bull deals 1 DMG to the scorcher
+  for (const p of next.players) {
+    if (next.phase === 'GAME_OVER') return next;
+    if (!p.eliminated && p.id !== actorId && p.companion?.cardId === 'COMP_TORO_CARBONIZZATO') {
+      next = addEvent(next, {
+        type: 'COMPANION_ABILITY_USED',
+        actorId: p.id,
+        targetId: actorId,
+        message: `Toro Carbonizzato di ${p.name} contrattacca per 1 DANNO!`,
+      });
+      next = applyDamageAndCheckElimination(next, actorId, 1, p.id, 'Toro Carbonizzato');
+    }
+  }
+
+  return next;
+}
+
+function triggerScorchedHexStepDamage(
+  state: FullGameState,
+  playerId: string,
+  hexId: HexId,
+  contextLabel: string,
+): FullGameState {
+  const charges = state.scorchedHexes[hexId];
+  if (!charges) return state;
+
+  const updatedScorched: Partial<Record<HexId, 1 | 2>> = { ...state.scorchedHexes };
+  if (charges === 2) {
+    updatedScorched[hexId] = 1;
+  } else {
+    delete updatedScorched[hexId];
+  }
+  let next: FullGameState = {
+    ...state,
+    scorchedHexes: updatedScorched,
+  };
+  next = applyDamageAndCheckElimination(
+    next,
+    playerId,
+    1,
+    undefined,
+    `Bruciatura su ${HEX_BY_ID[hexId].name} (${contextLabel})`,
+  );
+  return next;
+}
+
 function applyDamageAndCheckElimination(
   state: FullGameState,
   targetId: string,
   damage: number,
   sourceActorId: string | undefined,
   reason: string,
+  unreduceable = false,
 ): FullGameState {
   if (damage <= 0) {
     return state;
@@ -144,8 +357,61 @@ function applyDamageAndCheckElimination(
     return state;
   }
 
-  const newHp = Math.max(0, target.hp - damage);
-  let next = updatePlayer(state, targetId, (p) => ({
+  let next = state;
+  let effectiveDmg = damage;
+
+  // Fortify token (-1 DMG, decrement 2 -> 1 -> 0) unless unreduceable
+  if (!unreduceable && target.fortifyCharges > 0 && effectiveDmg > 0) {
+    effectiveDmg = Math.max(0, effectiveDmg - 1);
+    const remainingFortify = target.fortifyCharges - 1;
+    next = updatePlayer(next, targetId, (p) => ({
+      ...p,
+      fortifyCharges: remainingFortify,
+    }));
+    next = addEvent(next, {
+      type: 'DAMAGE_PREVENTED',
+      actorId: targetId,
+      message: `Fortificazione riduce di 1 i DANNI contro ${target.name} (${remainingFortify} cariche rimaste).`,
+    });
+  }
+
+  // Dread the Ironclad passive: when taking lethal enemy DMG in Shadow Form with Shadow Energy, spend Shadow Energy to survive!
+  const targetAfterFortify = next.players.find((p) => p.id === targetId)!;
+  if (
+    !unreduceable &&
+    effectiveDmg > 0 &&
+    sourceActorId &&
+    sourceActorId !== targetId &&
+    targetAfterFortify.characterId === 'DREAD' &&
+    targetAfterFortify.form === 'SHADOW' &&
+    targetAfterFortify.shadowEnergy > 0 &&
+    effectiveDmg >= targetAfterFortify.hp
+  ) {
+    const needed = Math.min(
+      targetAfterFortify.shadowEnergy,
+      effectiveDmg - targetAfterFortify.hp + 1,
+    );
+    if (needed > 0) {
+      effectiveDmg -= needed;
+      next = updatePlayer(next, targetId, (p) => ({
+        ...p,
+        shadowEnergy: p.shadowEnergy - needed,
+      }));
+      next = addEvent(next, {
+        type: 'SHADOW_ABILITY_USED',
+        actorId: targetId,
+        message: `Dread il Corazzato spende ${needed} Energia Ombra per ridurre di ${needed} i DANNI letali!`,
+      });
+    }
+  }
+
+  if (effectiveDmg <= 0) {
+    return next;
+  }
+
+  const curTarget = next.players.find((p) => p.id === targetId)!;
+  const newHp = Math.max(0, curTarget.hp - effectiveDmg);
+  next = updatePlayer(next, targetId, (p) => ({
     ...p,
     hp: newHp,
   }));
@@ -154,14 +420,37 @@ function applyDamageAndCheckElimination(
     type: 'DAMAGE_DEALT',
     actorId: sourceActorId,
     targetId,
-    message: `${target.name} subisce ${damage} DANNI (${reason}) — PS: ${newHp}/${target.maxHp}.`,
+    message: `${curTarget.name} subisce ${effectiveDmg} DANNI (${reason}) — PS: ${newHp}/${curTarget.maxHp}.`,
   });
 
   if (newHp <= 0) {
+    // Ashe the Inferno passive (once per game): spend Shadow Energy (1..5) to revive with that much HP!
+    const dying = next.players.find((p) => p.id === targetId)!;
+    if (
+      dying.characterId === 'ASHE' &&
+      dying.form === 'SHADOW' &&
+      !dying.asheReviveUsed &&
+      dying.shadowEnergy > 0
+    ) {
+      const revivedHp = Math.min(5, dying.shadowEnergy);
+      next = updatePlayer(next, targetId, (p) => ({
+        ...p,
+        hp: revivedHp,
+        shadowEnergy: 0,
+        asheReviveUsed: true,
+      }));
+      next = addEvent(next, {
+        type: 'SHADOW_ABILITY_USED',
+        actorId: targetId,
+        message: `Ashe l'Inferno risorge dalle ceneri spendendo ${revivedHp} Energia Ombra e torna a ${revivedHp} PS!`,
+      });
+      return next;
+    }
+
     // Immediately eliminate player: Main Deck cards -> mainDiscard, Counterspells -> bottom of counterspellDeck
     const mainCardsToDiscard: CardInstance[] = [];
     const counterspellsToReturn: CardInstance[] = [];
-    for (const card of target.spellBook) {
+    for (const card of dying.spellBook) {
       const def = getCardDef(card.cardId);
       if (def.kind === 'COUNTERSPELL') {
         counterspellsToReturn.push(card);
@@ -176,6 +465,9 @@ function applyDamageAndCheckElimination(
         hp: 0,
         eliminated: true,
         spellBook: [],
+        frozen: false,
+        stunned: false,
+        fortifyCharges: 0,
       })),
       mainDiscard: [...next.mainDiscard, ...mainCardsToDiscard],
       counterspellDeck: [...next.counterspellDeck, ...counterspellsToReturn],
@@ -184,7 +476,7 @@ function applyDamageAndCheckElimination(
     next = addEvent(next, {
       type: 'PLAYER_ELIMINATED',
       targetId,
-      message: `${target.name} raggiunge 0 PS ed è eliminato dalla partita!`,
+      message: `${dying.name} raggiunge 0 PS ed è eliminato dalla partita!`,
     });
 
     const alive = next.players.filter((p) => !p.eliminated);
@@ -247,6 +539,30 @@ function advanceToNextAliveTurn(state: FullGameState): FullGameState {
   return startTurnPhase1(state, nextPlayerId, state.turn.turnNumber + 1);
 }
 
+function recordActionAndCheckUnderseaHealer(
+  state: FullGameState,
+  playerId: string,
+  actionBucket: string,
+): FullGameState {
+  const prevCount = state.turn.actionCountsThisTurn[actionBucket] ?? 0;
+  const newCount = prevCount + 1;
+  let next: FullGameState = {
+    ...state,
+    turn: {
+      ...state.turn,
+      actionCountsThisTurn: {
+        ...state.turn.actionCountsThisTurn,
+        [actionBucket]: newCount,
+      },
+    },
+  };
+  const p = next.players.find((pl) => pl.id === playerId);
+  if (p && !p.eliminated && p.companion?.cardId === 'COMP_GUARITORE_ABISSALE' && newCount === 3) {
+    next = healPlayer(next, playerId, 2, 'Guaritore Abissale (3× stessa azione)');
+  }
+  return next;
+}
+
 function resolvePendingAttack(state: FullGameState, attack: PendingAttack): FullGameState {
   let next: FullGameState = {
     ...state,
@@ -255,23 +571,14 @@ function resolvePendingAttack(state: FullGameState, attack: PendingAttack): Full
   };
 
   const spellDef = getCardDef(attack.spellCardId) as AttackSpellCardDef;
-  const attackerStart = next.players.find((p) => p.id === attack.attackerId)!;
-
-  // Companion damage bonuses (Volpe Ardente / Lontra Glaciale)
-  let bonusDmg = 0;
-  if (attackerStart.companion?.cardId === 'COMP_VOLPE_ARDENTE' && attack.spentRedGem) {
-    bonusDmg += 1;
-  }
-  if (attackerStart.companion?.cardId === 'COMP_LONTRA_GLACIALE' && attack.spentBlueGem) {
-    bonusDmg += 1;
-  }
-
   const responseByDefender = new Map<string, CounterspellResponseRecord>();
   for (const r of attack.responses) {
     responseByDefender.set(r.defenderId, r);
   }
 
-  // Resolve damage to each affected defender in clockwise order
+  let anyDamageDealt = false;
+  let firstDamagedDefenderId: string | null = null;
+
   for (const defenderId of attack.affectedDefenderIds) {
     if (next.phase === 'GAME_OVER') {
       return next;
@@ -283,25 +590,14 @@ function resolvePendingAttack(state: FullGameState, attack: PendingAttack): Full
     }
 
     const resp = responseByDefender.get(defenderId);
-    let dmg = attack.baseDamage + bonusDmg;
+    let dmg = attack.baseDamage;
 
-    // 1. Passo d'Ombra dodge check (defender already moved when they activated Passo d'Ombra)
-    if (resp?.counterspellCardId === 'CTR_PASSO_DOMBRA') {
-      const dodged =
-        attack.targetMode === 'SINGLE_OPPONENT'
-          ? !isHexInRange(attacker.hexId, defender.hexId, spellDef.range)
-          : defender.hexId !== attack.targetHexId;
-      if (dodged) {
-        next = addEvent(next, {
-          type: 'DAMAGE_PREVENTED',
-          actorId: defender.id,
-          message: `Passo d'Ombra porta ${defender.name} fuori gittata: ${spellDef.name} infligge 0 DANNI!`,
-        });
-        continue;
-      }
+    // Sciame d'Ombra: double damage vs Shadow Form
+    if (spellDef.doubleDamageVsShadowForm && defender.form === 'SHADOW') {
+      dmg *= 2;
     }
 
-    // 2. Insetto Fulmine vs Shadow Form
+    // 1. Insetto Fulmine vs Shadow Form
     if (spellDef.zeroDamageVsShadowForm && defender.form === 'SHADOW') {
       next = addEvent(next, {
         type: 'DAMAGE_PREVENTED',
@@ -311,8 +607,8 @@ function resolvePendingAttack(state: FullGameState, attack: PendingAttack): Full
       continue;
     }
 
-    // 3. Picchi d'Autunno sole-occupant immunity
-    if (defender.hexId === 'PICCHI_DAUTUNNO') {
+    // 2. Picchi d'Autunno sole-occupant immunity
+    if (!spellDef.unreduceable && defender.hexId === 'PICCHI_DAUTUNNO') {
       const occupants = next.players.filter(
         (p) => !p.eliminated && p.hexId === 'PICCHI_DAUTUNNO',
       );
@@ -326,35 +622,53 @@ function resolvePendingAttack(state: FullGameState, attack: PendingAttack): Full
       }
     }
 
-    // 4. Caverna di Cristallo (>1 DMG -> -1 DMG)
-    if (defender.hexId === 'CAVERNA_DI_CRISTALLO' && dmg > 1) {
-      dmg -= 1;
-      next = addEvent(next, {
-        type: 'DAMAGE_PREVENTED',
-        actorId: defender.id,
-        message: `Caverna di Cristallo riduce di 1 i DANNI contro ${defender.name}.`,
-      });
+    if (!spellDef.unreduceable) {
+      // 3. Caverna di Cristallo (>1 DMG -> -1 DMG)
+      if (defender.hexId === 'CAVERNA_DI_CRISTALLO' && dmg > 1) {
+        dmg -= 1;
+        next = addEvent(next, {
+          type: 'DAMAGE_PREVENTED',
+          actorId: defender.id,
+          message: `Caverna di Cristallo riduce di 1 i DANNI contro ${defender.name}.`,
+        });
+      }
+
+      // 4. Panda Protettivo (>1 DMG -> -1 DMG)
+      if (defender.companion?.cardId === 'COMP_PANDA_PROTETTIVO' && dmg > 1) {
+        dmg -= 1;
+        next = addEvent(next, {
+          type: 'DAMAGE_PREVENTED',
+          actorId: defender.id,
+          message: `Panda Protettivo riduce di 1 i DANNI contro ${defender.name}.`,
+        });
+      }
+
+      // 5. Counterspell damage reduction
+      if (resp?.counterspellCardId === 'CTR_CUPOLA_PROTETTIVA') {
+        dmg = 0;
+      } else if (resp?.counterspellCardId === 'CTR_SCUDO_APPUNTITO') {
+        dmg = Math.max(0, dmg - 2);
+      } else if (
+        resp?.counterspellCardId === 'CTR_SFASAMENTO' ||
+        resp?.counterspellCardId === 'CTR_FURTO_CONOSCENZA'
+      ) {
+        dmg = Math.max(0, dmg - 1);
+      }
     }
 
-    // 5. Counterspell flat damage reduction
-    if (resp?.counterspellCardId === 'CTR_RISUCCHIO_ESAGONALE') {
-      dmg = Math.max(0, dmg - 1);
-    } else if (
-      resp?.counterspellCardId === 'CTR_CUPOLA_PROTETTIVA' ||
-      resp?.counterspellCardId === 'CTR_SCUDO_RIFLETTENTE'
-    ) {
-      dmg = Math.max(0, dmg - 2);
-    }
-
+    // 6. Apply incoming Attack Spell damage
     if (dmg > 0) {
+      anyDamageDealt = true;
+      if (!firstDamagedDefenderId) firstDamagedDefenderId = defender.id;
       next = applyDamageAndCheckElimination(
         next,
         defender.id,
         dmg,
         attacker.id,
         spellDef.name,
+        Boolean(spellDef.unreduceable),
       );
-    } else {
+    } else if (attack.baseDamage > 0) {
       next = addEvent(next, {
         type: 'DAMAGE_PREVENTED',
         actorId: defender.id,
@@ -362,18 +676,124 @@ function resolvePendingAttack(state: FullGameState, attack: PendingAttack): Full
       });
     }
 
-    // 6. Scudo Riflettente recoil (2 DMG back to attacker)
-    if (
-      next.phase !== 'GAME_OVER' &&
-      resp?.counterspellCardId === 'CTR_SCUDO_RIFLETTENTE'
-    ) {
-      next = applyDamageAndCheckElimination(
+    if (next.phase === 'GAME_OVER') return next;
+
+    // 7. Expansion Spell secondary effects on surviving defender
+    const defAfterDmg = next.players.find((p) => p.id === defender.id);
+    if (defAfterDmg && !defAfterDmg.eliminated) {
+      if (spellDef.applyStatus) {
+        next = applyStatusEffect(
+          next,
+          defender.id,
+          attacker.id,
+          spellDef.applyStatus,
+          spellDef.name,
+        );
+      }
+
+      if (spellDef.discardTargetBookCard) {
+        const curDef = next.players.find((p) => p.id === defender.id)!;
+        const discardable = curDef.spellBook.find(
+          (c) => getCardDef(c.cardId).kind !== 'COUNTERSPELL',
+        );
+        if (discardable) {
+          next = {
+            ...updatePlayer(next, defender.id, (p) => ({
+              ...p,
+              spellBook: p.spellBook.filter((c) => c.instanceId !== discardable.instanceId),
+            })),
+            mainDiscard: [...next.mainDiscard, discardable],
+          };
+          next = addEvent(next, {
+            type: 'DAMAGE_DEALT',
+            actorId: attacker.id,
+            targetId: defender.id,
+            message: `${spellDef.name} costringe ${curDef.name} a scartare ${getCardDef(discardable.cardId).name}!`,
+          });
+        }
+      }
+
+      if (spellDef.pushTargetHex) {
+        const curDef = next.players.find((p) => p.id === defender.id)!;
+        const adj = getAdjacentHexIds(curDef.hexId, next.activeHexIds);
+        const dest = adj.find((h) => h !== attacker.hexId) ?? adj[0];
+        if (dest) {
+          next = updatePlayer(next, defender.id, (p) => ({ ...p, hexId: dest }));
+          next = addEvent(next, {
+            type: 'TRAVELED',
+            actorId: defender.id,
+            message: `${spellDef.name} spinge ${curDef.name} su ${HEX_BY_ID[dest].name}!`,
+          });
+        }
+      }
+    }
+
+    // 8. Counterspell side effects
+    const ctrId = resp?.counterspellCardId;
+    if (ctrId === 'CTR_FUGA' && resp?.destinationHexId) {
+      const defNow = next.players.find((p) => p.id === defender.id);
+      if (defNow && !defNow.eliminated) {
+        next = updatePlayer(next, defender.id, (p) => ({
+          ...p,
+          hexId: resp.destinationHexId!,
+        }));
+        next = addEvent(next, {
+          type: 'TRAVELED',
+          actorId: defender.id,
+          message: `${defender.name} fugge su ${HEX_BY_ID[resp.destinationHexId].name} grazie a Fuga!!`,
+        });
+      }
+    } else if (ctrId === 'CTR_PUGNI_GELIDI') {
+      next = applyStatusEffect(next, attacker.id, defender.id, 'FREEZE', 'Pugni Gelidi');
+    } else if (ctrId === 'CTR_ONDE_FOLGORANTI') {
+      next = applyStatusEffect(next, attacker.id, defender.id, 'STUN', 'Onde Folgoranti');
+    } else if (ctrId === 'CTR_VIBRAZIONI_POSITIVE') {
+      next = healPlayer(next, defender.id, 2, 'Vibrazioni Positive');
+    } else if (ctrId === 'CTR_FURTO_CONOSCENZA') {
+      const dNow = next.players.find((p) => p.id === defender.id);
+      if (dNow && !dNow.eliminated) {
+        const cap = getShadowCap(dNow.form);
+        next = updatePlayer(next, defender.id, (p) => ({
+          ...p,
+          shadowEnergy: Math.min(cap, p.shadowEnergy + 1),
+        }));
+      }
+    } else if (ctrId === 'CTR_SCUDO_TERMICO' || ctrId === 'CTR_SFASAMENTO') {
+      next = applyFortify(
         next,
-        attacker.id,
-        2,
         defender.id,
-        'Scudo Riflettente',
+        ctrId === 'CTR_SFASAMENTO' ? 'Sfasamento' : 'Scudo Termico',
       );
+    } else if (ctrId === 'CTR_FIAMMA_CURATIVA') {
+      const dNow = next.players.find((p) => p.id === defender.id);
+      if (dNow && !dNow.eliminated) {
+        if (next.scorchedHexes[dNow.hexId]) {
+          const updatedScorched = { ...next.scorchedHexes };
+          delete updatedScorched[dNow.hexId];
+          next = { ...next, scorchedHexes: updatedScorched };
+        }
+        next = healPlayer(next, defender.id, 2, 'Fiamma Curativa');
+      }
+    } else if (ctrId === 'CTR_VARCO_ARCANO') {
+      next = applyScorchToHex(next, attacker.hexId, defender.id, 'Varco Arcano');
+    }
+
+    if (next.phase === 'GAME_OVER') return next;
+
+    // 9. Riccio Spinoso (>1 Attack Spell DMG dealt -> 1 recoil DMG)
+    if (dmg > 1 && defender.companion?.cardId === 'COMP_RICCIO_SPINOSO') {
+      next = addEvent(next, {
+        type: 'COMPANION_ABILITY_USED',
+        actorId: defender.id,
+        targetId: attacker.id,
+        message: `Riccio Spinoso di ${defender.name} contrattacca infliggendo 1 DANNO a ${attacker.name}!`,
+      });
+      next = applyDamageAndCheckElimination(next, attacker.id, 1, defender.id, 'Riccio Spinoso');
+    }
+
+    // 10. Api Ovunque (3 recoil DMG)
+    if (next.phase !== 'GAME_OVER' && ctrId === 'CTR_API_OVUNQUE') {
+      next = applyDamageAndCheckElimination(next, attacker.id, 3, defender.id, 'Api Ovunque');
     }
   }
 
@@ -381,7 +801,84 @@ function resolvePendingAttack(state: FullGameState, attack: PendingAttack): Full
     return next;
   }
 
-  // If attacker died from Scudo Riflettente recoil, immediately advance turn
+  // Scorch target hex(es) if tier specifies scorchTargetHex (Combustion Blast, Comet Storm, Scorching Bolts)
+  if (attack.scorchTargetHex) {
+    const hexesToScorch: HexId[] =
+      attack.targetHexIds && attack.targetHexIds.length > 0
+        ? [...attack.targetHexIds]
+        : attack.targetHexId
+          ? [attack.targetHexId]
+          : [];
+    for (const h of hexesToScorch) {
+      if (next.phase === 'GAME_OVER') return next;
+      next = applyScorchToHex(next, h, attack.attackerId, spellDef.name);
+    }
+  }
+
+  if (next.phase === 'GAME_OVER') return next;
+
+  // Caster post-cast benefits (healCaster, fortifyCaster, freeRerollDiceCount)
+  const attackerMid = next.players.find((p) => p.id === attack.attackerId)!;
+  if (!attackerMid.eliminated) {
+    if (spellDef.healCaster) {
+      next = healPlayer(next, attackerMid.id, spellDef.healCaster, spellDef.name);
+    }
+    if (spellDef.fortifyCaster) {
+      next = applyFortify(next, attackerMid.id, spellDef.name);
+    }
+    if (spellDef.freeRerollDiceCount && spellDef.freeRerollDiceCount > 0) {
+      let rerollsLeft = spellDef.freeRerollDiceCount;
+      let rngState = next.rngState;
+      const newPool = next.turn.resourcePool.map((item) => {
+        if (
+          rerollsLeft > 0 &&
+          item.source === 'DIE' &&
+          item.resource !== 'CURSED_CRYSTAL' &&
+          !isGem(item.resource)
+        ) {
+          rerollsLeft--;
+          const rolled = rollDieFace(item.dieColor!, rngState);
+          rngState = rolled.nextRngState;
+          return { ...item, resource: rolled.face };
+        }
+        return item;
+      });
+      if (rerollsLeft < spellDef.freeRerollDiceCount) {
+        next = {
+          ...next,
+          rngState,
+          turn: { ...next.turn, resourcePool: newPool },
+        };
+      }
+    }
+
+    // Expansion Home Hex attack-damage bonuses (auto-apply beneficial crystal cleanse on Fiery Meadows)
+    if (anyDamageDealt && firstDamagedDefenderId) {
+      const victim = next.players.find((p) => p.id === firstDamagedDefenderId);
+      if (
+        attackerMid.hexId === 'PRATI_INFUOCATI' &&
+        victim &&
+        !victim.eliminated &&
+        canAffordCost(next.turn.resourcePool, { CURSED_CRYSTAL: 1 })
+      ) {
+        const pay = solveResourcePayment(next.turn.resourcePool, { CURSED_CRYSTAL: 1 });
+        if (pay.ok) {
+          next = {
+            ...next,
+            turn: {
+              ...next.turn,
+              resourcePool: removePoolItems(next.turn.resourcePool, pay.spentItemIds),
+            },
+          };
+          next = applyScorchToHex(next, victim.hexId, attackerMid.id, 'Prati Infuocati');
+        }
+      }
+    }
+  }
+
+  if (next.phase === 'GAME_OVER') return next;
+
+  // If attacker died from recoil, immediately advance turn
   const attackerAfter = next.players.find((p) => p.id === attack.attackerId)!;
   if (attackerAfter.eliminated) {
     return advanceToNextAliveTurn(next);
@@ -419,40 +916,82 @@ function finishPhase3AfterTransformCheck(state: FullGameState): FullGameState {
   let next = state;
   const activePlayer = next.players.find((p) => p.id === next.turn.activePlayerId)!;
 
-  // Apply Cursed Crystal damage (reduced by 1 if Tartaruga di Ferro)
+  // 1. Apply Cursed Crystal damage (1 DMG per remaining Cursed Crystal)
   const cursedCount = next.turn.resourcePool.filter(
     (p) => p.resource === 'CURSED_CRYSTAL',
   ).length;
   if (cursedCount > 0) {
-    const hasTartaruga = activePlayer.companion?.cardId === 'COMP_TARTARUGA_DI_FERRO';
-    const finalCrystalDmg = Math.max(0, cursedCount - (hasTartaruga ? 1 : 0));
-    if (finalCrystalDmg > 0) {
-      next = addEvent(next, {
-        type: 'CURSED_DAMAGE',
-        actorId: activePlayer.id,
-        message: `${activePlayer.name} subisce ${finalCrystalDmg} DANNI da ${cursedCount} Cristall${cursedCount === 1 ? 'o' : 'i'} Maledett${cursedCount === 1 ? 'o' : 'i'}${hasTartaruga ? ' (-1 da Tartaruga di Ferro)' : ''}.`,
+    next = addEvent(next, {
+      type: 'CURSED_DAMAGE',
+      actorId: activePlayer.id,
+      message: `${activePlayer.name} subisce ${cursedCount} DANNI da ${cursedCount} Cristall${cursedCount === 1 ? 'o' : 'i'} Maledett${cursedCount === 1 ? 'o' : 'i'}.`,
+    });
+    next = applyDamageAndCheckElimination(
+      next,
+      activePlayer.id,
+      cursedCount,
+      undefined,
+      'Cristalli Maledetti',
+    );
+  }
+
+  if (next.phase === 'GAME_OVER') return next;
+
+  // 2. End-of-turn Scorched Hex damage
+  const activeMid = next.players.find((p) => p.id === next.turn.activePlayerId)!;
+  if (!activeMid.eliminated && next.scorchedHexes[activeMid.hexId]) {
+    next = triggerScorchedHexStepDamage(next, activeMid.id, activeMid.hexId, 'fine turno');
+  }
+
+  if (next.phase === 'GAME_OVER') return next;
+
+  // 3. End-of-turn Companion triggers (Tartaruga Frantumante, Criceto del Raccolto)
+  const activeAfter = next.players.find((p) => p.id === next.turn.activePlayerId)!;
+  if (!activeAfter.eliminated) {
+    if (activeAfter.companion?.cardId === 'COMP_CRICETO_RACCOLTO' && activeAfter.fortifyCharges > 0) {
+      next = healPlayer(next, activeAfter.id, 1, 'Criceto del Raccolto');
+    }
+
+    if (activeAfter.companion?.cardId === 'COMP_TARTARUGA_FRANTUMANTE') {
+      const sameHexEnemies = getClockwisePlayersAfter(
+        next.turnOrder,
+        next.players,
+        activeAfter.id,
+      ).filter((id) => {
+        const p = next.players.find((pl) => pl.id === id);
+        return p && !p.eliminated && p.id !== activeAfter.id && p.hexId === activeAfter.hexId;
       });
-      next = applyDamageAndCheckElimination(
-        next,
-        activePlayer.id,
-        finalCrystalDmg,
-        undefined,
-        'Cristalli Maledetti',
-      );
-    } else if (hasTartaruga) {
-      next = addEvent(next, {
-        type: 'DAMAGE_PREVENTED',
-        actorId: activePlayer.id,
-        message: `Tartaruga di Ferro annulla il danno del Cristallo Maledetto per ${activePlayer.name}.`,
-      });
+      if (sameHexEnemies.length > 0) {
+        next = addEvent(next, {
+          type: 'COMPANION_ABILITY_USED',
+          actorId: activeAfter.id,
+          message: `Tartaruga Frantumante di ${activeAfter.name} schiaccia gli avversari su ${HEX_BY_ID[activeAfter.hexId].name}!`,
+        });
+        for (const oppId of sameHexEnemies) {
+          if (next.phase === 'GAME_OVER') return next;
+          next = applyDamageAndCheckElimination(
+            next,
+            oppId,
+            1,
+            activeAfter.id,
+            'Tartaruga Frantumante',
+          );
+        }
+      }
+    }
+
+    // 4. Clear Freeze / Stun tokens if player started the turn with them
+    if (next.turn.startedFrozen || next.turn.startedStunned) {
+      next = updatePlayer(next, activeAfter.id, (p) => ({
+        ...p,
+        frozen: next.turn.startedFrozen ? false : p.frozen,
+        stunned: next.turn.startedStunned ? false : p.stunned,
+      }));
     }
   }
 
-  if (next.phase === 'GAME_OVER') {
-    return next;
-  }
+  if (next.phase === 'GAME_OVER') return next;
 
-  // Clear pool & advance to next alive player
   return advanceToNextAliveTurn(next);
 }
 
@@ -540,6 +1079,46 @@ export function applyAction(
         actorId: playerId,
         message: `${player.name} viaggia verso ${destTile.name}.`,
       });
+
+      // Masked Monkey (COMP_SCIMMIA_MASCHERATA): remove 1 Cursed Crystal on Travel
+      if (player.companion?.cardId === 'COMP_SCIMMIA_MASCHERATA') {
+        const cursed = next.turn.resourcePool.find((i) => i.resource === 'CURSED_CRYSTAL');
+        if (cursed) {
+          next = {
+            ...next,
+            turn: {
+              ...next.turn,
+              resourcePool: removePoolItems(next.turn.resourcePool, [cursed.id]),
+            },
+          };
+          next = addEvent(next, {
+            type: 'COMPANION_ABILITY_USED',
+            actorId: playerId,
+            message: `Scimmia Mascherata rimuove 1 Cristallo Maledetto dalla Riserva di ${player.name}.`,
+          });
+        }
+      }
+
+      // Travel onto Scorched Hex: Ferret Prowler heals +1 HP, then take 1 DMG and decrement Scorch
+      if (next.scorchedHexes[action.destinationHexId]) {
+        if (player.companion?.cardId === 'COMP_FURETTO_PREDATORE') {
+          next = healPlayer(next, playerId, 1, 'Furetto Predatore');
+        }
+        next = triggerScorchedHexStepDamage(
+          next,
+          playerId,
+          action.destinationHexId,
+          'viaggio',
+        );
+      }
+
+      if (next.phase !== 'GAME_OVER') {
+        next = recordActionAndCheckUnderseaHealer(next, playerId, 'TRAVEL');
+        const actorNow = next.players.find((p) => p.id === playerId);
+        if (actorNow?.eliminated) {
+          next = advanceToNextAliveTurn(next);
+        }
+      }
       break;
     }
 
@@ -573,26 +1152,69 @@ export function applyAction(
         actorId: playerId,
         message: `${player.name} ripete il tiro di ${action.poolItemIds.length} dad${action.poolItemIds.length === 1 ? 'o' : 'i'}: ${rolledLabels.join(', ')}.`,
       });
+      next = recordActionAndCheckUnderseaHealer(next, playerId, 'REROLL');
       break;
     }
 
     case 'PROTECT': {
-      const targetItem = action.poolItemId
-        ? next.turn.resourcePool.find((p) => p.id === action.poolItemId)!
-        : next.turn.resourcePool.find((p) => p.resource === 'CURSED_CRYSTAL')!;
+      const hasSwampMonster = player.companion?.cardId === 'COMP_MOSTRO_PALUDE';
+      const removeAll =
+        hasSwampMonster &&
+        (action.removeAllCursed === true ||
+          (!action.poolItemId && action.removeAllCursed !== false));
+
+      let idsToRemove: string[];
+      if (removeAll) {
+        idsToRemove = next.turn.resourcePool
+          .filter((p) => p.resource === 'CURSED_CRYSTAL')
+          .map((p) => p.id);
+      } else {
+        const targetItem = action.poolItemId
+          ? next.turn.resourcePool.find((p) => p.id === action.poolItemId)!
+          : next.turn.resourcePool.find((p) => p.resource === 'CURSED_CRYSTAL')!;
+        idsToRemove = [targetItem.id];
+      }
+
       next = {
         ...next,
         turn: {
           ...next.turn,
           actionPoints: next.turn.actionPoints - 1,
-          resourcePool: removePoolItems(next.turn.resourcePool, [targetItem.id]),
+          resourcePool: removePoolItems(next.turn.resourcePool, idsToRemove),
         },
       };
       next = addEvent(next, {
         type: 'PROTECTED',
         actorId: playerId,
-        message: `${player.name} usa Proteggere e rimuove 1 Cristallo Maledetto dalla Riserva.`,
+        message:
+          idsToRemove.length > 1
+            ? `${player.name} usa Proteggere (Mostro della Palude) e rimuove ${idsToRemove.length} Cristalli Maledetti dalla Riserva!`
+            : `${player.name} usa Proteggere e rimuove 1 Cristallo Maledetto dalla Riserva.`,
       });
+
+      if (action.targetHexId) {
+        const targetHex = action.targetHexId;
+        const opponentsOnHex = getClockwisePlayersAfter(
+          next.turnOrder,
+          next.players,
+          playerId,
+        ).filter((id) => {
+          const p = next.players.find((pl) => pl.id === id);
+          return p && !p.eliminated && p.id !== playerId && p.hexId === targetHex;
+        });
+        next = addEvent(next, {
+          type: 'COMPANION_ABILITY_USED',
+          actorId: playerId,
+          message: `Polpo Occulto di ${player.name} colpisce ${HEX_BY_ID[targetHex].name} per 1 DANNO!`,
+        });
+        for (const oppId of opponentsOnHex) {
+          if (next.phase === 'GAME_OVER') break;
+          next = applyDamageAndCheckElimination(next, oppId, 1, playerId, 'Polpo Occulto');
+        }
+      }
+      if (next.phase !== 'GAME_OVER') {
+        next = recordActionAndCheckUnderseaHealer(next, playerId, 'PROTECT');
+      }
       break;
     }
 
@@ -623,6 +1245,7 @@ export function applyAction(
         actorId: playerId,
         message: `${player.name} ripristina il mercato su ${HEX_BY_ID[hexId].name}: appare ${newCardName}.`,
       });
+      next = recordActionAndCheckUnderseaHealer(next, playerId, 'REFRESH');
       break;
     }
 
@@ -630,7 +1253,6 @@ export function applyAction(
       const hexId = player.hexId;
       const tile = HEX_BY_ID[hexId];
 
-      // Optional discard when Spell Book is 5/5 (never a Counterspell)
       let updatedSpellBook = [...player.spellBook];
       let updatedMainDiscard = [...next.mainDiscard];
       if (action.discardInstanceId) {
@@ -728,7 +1350,13 @@ export function applyAction(
           actorId: playerId,
           message: `${player.name} raccoglie ${cardDef.name} da ${tile.name}.`,
         });
+
+        // Scaled Alchemist (COMP_ALCHIMISTA_SQUAMATO): +2 HP when collecting a Resource card
+        if (cardDef.kind === 'RESOURCE' && player.companion?.cardId === 'COMP_ALCHIMISTA_SQUAMATO') {
+          next = healPlayer(next, playerId, 2, 'Alchimista Squamato');
+        }
       }
+      next = recordActionAndCheckUnderseaHealer(next, playerId, 'COLLECT');
       break;
     }
 
@@ -772,50 +1400,50 @@ export function applyAction(
       const card = player.spellBook.find((c) => c.instanceId === action.spellInstanceId)!;
       const def = getCardDef(card.cardId);
       if (def.kind !== 'CONVERSION_SPELL') {
-        return { ok: false, code: 'INVALID_CONVERSION', message: 'Non è un Incantesimo di Conversione.' };
+        return {
+          ok: false,
+          code: 'INVALID_CONVERSION',
+          message: 'Non è un Incantesimo di Conversione.',
+        };
       }
       const sourceItem = next.turn.resourcePool.find(
         (p) => p.id === action.sourcePoolItemId,
       )!;
-
-      let poolWithoutSource = removePoolItems(next.turn.resourcePool, [sourceItem.id]);
-      let tokenSeq = next.turn.nextTokenSeq;
-      const addedTokens: PoolItem[] = [];
-
-      const pushToken = (resource: ResourceType) => {
-        addedTokens.push({
-          id: `tok-${next.turn.turnNumber}-${tokenSeq++}`,
-          source: 'TOKEN',
-          resource,
-        });
-      };
-
-      switch (def.conversionKind) {
-        case 'CURSED_TO_GEM':
-          pushToken(action.targetResource!);
-          break;
-        case 'ORB_SWAP':
-          pushToken(sourceItem.resource === 'RED_ORB' ? 'BLUE_ORB' : 'RED_ORB');
-          break;
-        case 'BLUE_ORB_GEM_SWAP':
-          pushToken(sourceItem.resource === 'BLUE_ORB' ? 'BLUE_GEM' : 'BLUE_ORB');
-          break;
-        case 'RED_ORB_GEM_SWAP':
-          pushToken(sourceItem.resource === 'RED_ORB' ? 'RED_GEM' : 'RED_ORB');
-          break;
-        case 'DUPLICATE_GEM':
-          pushToken(sourceItem.resource);
-          pushToken(sourceItem.resource);
-          break;
+      const outputs = getConversionOutputs(
+        def.conversionKind,
+        sourceItem.resource,
+        action.targetResource,
+      );
+      if (!outputs) {
+        return { ok: false, code: 'INVALID_CONVERSION', message: 'Conversione non valida.' };
       }
 
-      poolWithoutSource = [...poolWithoutSource, ...addedTokens];
+      const consumedIds = [sourceItem.id];
+      if (isTwoInputConversion(def.conversionKind)) {
+        const second = resolveConversionSecondItem(
+          def.conversionKind,
+          next.turn.resourcePool,
+          sourceItem.id,
+          action.secondSourcePoolItemId,
+        )!;
+        consumedIds.push(second.id);
+      }
+
+      let poolAfter = removePoolItems(next.turn.resourcePool, consumedIds);
+      let tokenSeq = next.turn.nextTokenSeq;
+      const addedTokens: PoolItem[] = outputs.map((resource: ResourceType) => ({
+        id: `tok-${next.turn.turnNumber}-${tokenSeq++}`,
+        source: 'TOKEN',
+        resource,
+      }));
+      poolAfter = [...poolAfter, ...addedTokens];
+
       next = {
         ...next,
         turn: {
           ...next.turn,
           actionPoints: next.turn.actionPoints - 1,
-          resourcePool: poolWithoutSource,
+          resourcePool: poolAfter,
           castCardInstanceIdsThisTurn: [
             ...next.turn.castCardInstanceIdsThisTurn,
             card.instanceId,
@@ -829,6 +1457,48 @@ export function applyAction(
         actorId: playerId,
         message: `${player.name} lancia ${def.name}: ${RESOURCE_LABELS_IT[sourceItem.resource]} -> ${resultText}.`,
       });
+
+      // Molten Rock conversion side effects (Fortify / clear Scorch)
+      if (
+        def.conversionKind === 'TWO_ORBS_TO_GEM_FORTIFY' ||
+        def.conversionKind === 'SHADOW_TO_GEM_FORTIFY'
+      ) {
+        next = applyFortify(next, playerId, def.name);
+      } else if (def.conversionKind === 'SHADOW_TO_GEM_CLEAR_SCORCH') {
+        if (next.scorchedHexes[player.hexId]) {
+          const updatedScorched = { ...next.scorchedHexes };
+          delete updatedScorched[player.hexId];
+          next = { ...next, scorchedHexes: updatedScorched };
+        }
+      } else if (def.conversionKind === 'GEM_TO_ORB_CLEAR_ADJ_SCORCH') {
+        const adjScorched = getAdjacentHexIds(player.hexId, next.activeHexIds).find(
+          (h) => next.scorchedHexes[h] !== undefined,
+        );
+        if (adjScorched) {
+          const updatedScorched = { ...next.scorchedHexes };
+          delete updatedScorched[adjScorched];
+          next = { ...next, scorchedHexes: updatedScorched };
+        }
+      }
+
+      if (action.ravenSpendOrb) {
+        const orbPayment = solveResourcePayment(
+          next.turn.resourcePool,
+          { ANY_ORB: 1 },
+          action.ravenOrbPoolItemId ? [action.ravenOrbPoolItemId] : undefined,
+        );
+        if (orbPayment.ok) {
+          next = {
+            ...next,
+            turn: {
+              ...next.turn,
+              resourcePool: removePoolItems(next.turn.resourcePool, orbPayment.spentItemIds),
+            },
+          };
+          next = healPlayer(next, playerId, 1, 'Corvo Curativo');
+        }
+      }
+      next = recordActionAndCheckUnderseaHealer(next, playerId, 'CAST');
       break;
     }
 
@@ -857,6 +1527,7 @@ export function applyAction(
           ],
         },
       };
+      next = recordActionAndCheckUnderseaHealer(next, playerId, 'CAST');
 
       const clockwiseOthers = getClockwisePlayersAfter(
         next.turnOrder,
@@ -864,18 +1535,30 @@ export function applyAction(
         playerId,
       ).filter((id) => id !== playerId);
 
+      const resolvedHexIds: readonly HexId[] | undefined =
+        def.targetMode === 'MULTI_HEX_TILE'
+          ? (action.targetHexIds ?? (action.targetHexId ? [action.targetHexId] : []))
+          : undefined;
+
       const affectedDefenderIds =
         def.targetMode === 'SINGLE_OPPONENT'
           ? [action.targetPlayerId!]
-          : clockwiseOthers.filter((id) => {
-              const p = next.players.find((pl) => pl.id === id);
-              return p && !p.eliminated && p.hexId === action.targetHexId;
-            });
+          : def.targetMode === 'HEX_TILE'
+            ? clockwiseOthers.filter((id) => {
+                const p = next.players.find((pl) => pl.id === id);
+                return p && !p.eliminated && p.hexId === action.targetHexId;
+              })
+            : clockwiseOthers.filter((id) => {
+                const p = next.players.find((pl) => pl.id === id);
+                return p && !p.eliminated && resolvedHexIds!.includes(p.hexId);
+              });
 
       const targetLabel =
         def.targetMode === 'SINGLE_OPPONENT'
           ? next.players.find((p) => p.id === action.targetPlayerId)!.name
-          : HEX_BY_ID[action.targetHexId!].name;
+          : def.targetMode === 'HEX_TILE'
+            ? HEX_BY_ID[action.targetHexId!].name
+            : resolvedHexIds!.map((h) => HEX_BY_ID[h].name).join(', ');
 
       next = addEvent(next, {
         type: 'ATTACK_DECLARED',
@@ -896,9 +1579,9 @@ export function applyAction(
         targetMode: def.targetMode,
         targetPlayerId: action.targetPlayerId,
         targetHexId: action.targetHexId,
+        targetHexIds: resolvedHexIds,
         baseDamage: tier.damage,
-        spentRedGem: payment.spentRedGem,
-        spentBlueGem: payment.spentBlueGem,
+        scorchTargetHex: tier.scorchTargetHex,
         affectedDefenderIds,
         pendingResponderIds,
         responses: [],
@@ -940,7 +1623,6 @@ export function applyAction(
         const ctrDef = getCardDef(ctrCard.cardId);
         const ctrId = ctrDef.id as CounterspellId;
 
-        // Remove Counterspell from Spell Book and place at BOTTOM of counterspellDeck
         next = {
           ...updatePlayer(next, playerId, (p) => ({
             ...p,
@@ -949,36 +1631,11 @@ export function applyAction(
           counterspellDeck: [...next.counterspellDeck, ctrCard],
         };
 
-        // Immediate counterspell side effects
-        if (ctrId === 'CTR_PASSO_DOMBRA' && action.destinationHexId) {
-          next = updatePlayer(next, playerId, (p) => ({
-            ...p,
-            hexId: action.destinationHexId!,
-          }));
-          next = addEvent(next, {
-            type: 'COUNTERSPELL_ACTIVATED',
-            actorId: playerId,
-            message: `${defender.name} rivela Passo d'Ombra e si sposta su ${HEX_BY_ID[action.destinationHexId].name}!`,
-          });
-        } else if (ctrId === 'CTR_RISUCCHIO_ESAGONALE') {
-          const cap = getShadowCap(defender.form);
-          const newEnergy = Math.min(cap, defender.shadowEnergy + 1);
-          next = updatePlayer(next, playerId, (p) => ({
-            ...p,
-            shadowEnergy: newEnergy,
-          }));
-          next = addEvent(next, {
-            type: 'COUNTERSPELL_ACTIVATED',
-            actorId: playerId,
-            message: `${defender.name} rivela Risucchio Esagonale (+1 Energia Ombra -> ${newEnergy}/${cap}, -1 DANNO)!`,
-          });
-        } else {
-          next = addEvent(next, {
-            type: 'COUNTERSPELL_ACTIVATED',
-            actorId: playerId,
-            message: `${defender.name} rivela ${ctrDef.name}!`,
-          });
-        }
+        next = addEvent(next, {
+          type: 'COUNTERSPELL_ACTIVATED',
+          actorId: playerId,
+          message: `${defender.name} rivela ${ctrDef.name}!`,
+        });
 
         responseRecord = {
           defenderId: playerId,
@@ -1062,17 +1719,7 @@ export function applyAction(
       });
 
       if (player.characterId === 'FRILL') {
-        const current = next.players.find((p) => p.id === playerId)!;
-        const healed = Math.min(current.maxHp - current.hp, 5);
-        next = updatePlayer(next, playerId, (p) => ({
-          ...p,
-          hp: p.hp + healed,
-        }));
-        next = addEvent(next, {
-          type: 'HEALED',
-          actorId: playerId,
-          message: `${player.name} recupera +${healed} PS (${current.hp + healed}/${current.maxHp}).`,
-        });
+        next = healPlayer(next, playerId, 5, charDef.shadowAbilityName);
       } else if (player.characterId === 'KIT') {
         const opponents = getClockwisePlayersAfter(
           next.turnOrder,
@@ -1087,6 +1734,7 @@ export function applyAction(
             1,
             playerId,
             charDef.shadowAbilityName,
+            true, // Kit's damage cannot be reduced
           );
         }
       } else if (player.characterId === 'NUZZLE') {
@@ -1097,6 +1745,7 @@ export function applyAction(
           x,
           playerId,
           'Costo di Furia dei Rovi',
+          true,
         );
         const opponents = getClockwisePlayersAfter(
           next.turnOrder,
@@ -1133,80 +1782,40 @@ export function applyAction(
             `${charDef.shadowAbilityName} su ${HEX_BY_ID[targetHex].name}`,
           );
         }
+      } else if (player.characterId === 'FROST') {
+        const targetHex = action.targetHexId!;
+        const opponents = getClockwisePlayersAfter(
+          next.turnOrder,
+          next.players,
+          playerId,
+        ).filter((id) => {
+          const p = next.players.find((pl) => pl.id === id);
+          return p && !p.eliminated && p.id !== playerId && p.hexId === targetHex;
+        });
+        for (const oppId of opponents) {
+          next = applyStatusEffect(next, oppId, playerId, 'FREEZE', charDef.shadowAbilityName);
+        }
+      } else if (player.characterId === 'TALON') {
+        const opponents = getClockwisePlayersAfter(
+          next.turnOrder,
+          next.players,
+          playerId,
+        ).filter((id) => {
+          const p = next.players.find((pl) => pl.id === id);
+          return p && !p.eliminated && p.id !== playerId && p.hexId === player.hexId;
+        });
+        for (const oppId of opponents) {
+          next = applyStatusEffect(next, oppId, playerId, 'STUN', charDef.shadowAbilityName);
+        }
+      } else if (player.characterId === 'ASHE') {
+        next = applyScorchToHex(next, action.targetHexId!, playerId, charDef.shadowAbilityName);
+      } else if (player.characterId === 'DREAD') {
+        next = applyFortify(next, playerId, charDef.shadowAbilityName);
       }
+
       const actorAfterShadow = next.players.find((p) => p.id === playerId);
       if (next.phase !== 'GAME_OVER' && actorAfterShadow?.eliminated) {
         next = advanceToNextAliveTurn(next);
-      }
-      break;
-    }
-
-    case 'USE_COMPANION_ABILITY': {
-      if (action.ability === 'IDRA_GAIN_AP') {
-        const item = next.turn.resourcePool.find((p) => p.id === action.poolItemId)!;
-        next = {
-          ...next,
-          turn: {
-            ...next.turn,
-            actionPoints: next.turn.actionPoints + 1,
-            idraUsedThisTurn: true,
-            resourcePool: removePoolItems(next.turn.resourcePool, [item.id]),
-          },
-        };
-        next = addEvent(next, {
-          type: 'COMPANION_ABILITY_USED',
-          actorId: playerId,
-          message: `${player.name} attiva Idra Repentina (spende 1 ${RESOURCE_LABELS_IT[item.resource]}) e ottiene +1 PA!`,
-        });
-      } else if (action.ability === 'GUFO_REROLL') {
-        let rngState = next.rngState;
-        let newFaceLabel = '';
-        const newPool = next.turn.resourcePool.map((item) => {
-          if (item.id !== action.poolItemId) return item;
-          const rolled = rollDieFace(item.dieColor!, rngState);
-          rngState = rolled.nextRngState;
-          newFaceLabel = RESOURCE_LABELS_IT[rolled.face];
-          return { ...item, resource: rolled.face };
-        });
-        next = {
-          ...next,
-          rngState,
-          turn: {
-            ...next.turn,
-            gufoFreeRerollAvailable: false,
-            resourcePool: newPool,
-          },
-        };
-        next = addEvent(next, {
-          type: 'COMPANION_ABILITY_USED',
-          actorId: playerId,
-          message: `${player.name} usa Gufo d'Ombra per ripetere gratis 1 dado: ${newFaceLabel}.`,
-        });
-      } else if (action.ability === 'FALENA_CONVERT') {
-        const item = next.turn.resourcePool.find((p) => p.id === action.poolItemId)!;
-        const converted = getConvertedResourceForFalena(item.resource)!;
-        const newToken: PoolItem = {
-          id: `tok-${next.turn.turnNumber}-${next.turn.nextTokenSeq}`,
-          source: 'TOKEN',
-          resource: converted,
-        };
-        next = {
-          ...next,
-          turn: {
-            ...next.turn,
-            falenaUsedThisTurn: true,
-            resourcePool: [
-              ...removePoolItems(next.turn.resourcePool, [item.id]),
-              newToken,
-            ],
-            nextTokenSeq: next.turn.nextTokenSeq + 1,
-          },
-        };
-        next = addEvent(next, {
-          type: 'COMPANION_ABILITY_USED',
-          actorId: playerId,
-          message: `${player.name} usa Falena del Vuoto: ${RESOURCE_LABELS_IT[item.resource]} -> ${RESOURCE_LABELS_IT[converted]}.`,
-        });
       }
       break;
     }

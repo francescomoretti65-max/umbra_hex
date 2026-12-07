@@ -1,28 +1,31 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  getAdjacentHexIds,
   getCardDef,
+  getFullCardCatalog,
   HEX_BY_ID,
-  HEX_TILES,
   isHexInRange,
   MAX_SPELLBOOK_SIZE,
 } from '@umbra-hex/engine';
 import type { HexId, RangePattern } from '@umbra-hex/engine';
-import { AlertCircle, BookOpen, Loader2, LogOut, ShieldAlert, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { AlertCircle, BookOpen, Library, Loader2, LogOut, ShieldAlert, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { CardCompendiumModal } from './components/CardCompendiumModal';
 import { DiceTray } from './components/DiceTray';
 import {
   CastSpellModal,
   CervoModal,
   CollectChoiceModal,
-  CompanionAbilityModal,
   CounterspellModal,
   NuzzleModal,
+  OctoProtectModal,
   RulesModal,
   ShadowTransformModal,
   VictoryOverlay,
 } from './components/GameModals';
 import { HexBoard } from './components/HexBoard';
 import { LobbyScreen } from './components/LobbyScreen';
+import { OpponentInspectorModal } from './components/OpponentInspectorModal';
 import { OpponentsHud } from './components/OpponentsHud';
 import { SideRail } from './components/SideRail';
 import { SpellBookDock } from './components/SpellBookDock';
@@ -43,6 +46,7 @@ export function App() {
     createRoom,
     joinRoom,
     selectCharacter,
+    setExpansions,
     addBot,
     removeBot,
     startGame,
@@ -68,13 +72,14 @@ export function App() {
     requiredSacrificeLevel?: 1 | 2;
     requiresDiscard: boolean;
   } | null>(null);
-  const [companionModal, setCompanionModal] = useState<
-    'IDRA_GAIN_AP' | 'GUFO_REROLL' | 'FALENA_CONVERT' | null
-  >(null);
+  const [octoProtectOpen, setOctoProtectOpen] = useState(false);
   const [nuzzleModalOpen, setNuzzleModalOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [compendiumOpen, setCompendiumOpen] = useState(false);
+  const [inspectedOpponentId, setInspectedOpponentId] = useState<string | null>(null);
   const [sfxMuted, setSfxMuted] = useState(() => soundEngine.isMuted());
   const { rollEpoch, boardShake, beams, popups } = useTabletopVfx(gameState);
+  const totalCatalogCards = getFullCardCatalog().totalCards;
 
   const toggleMute = () => {
     const next = !sfxMuted;
@@ -89,6 +94,26 @@ export function App() {
     setSelectedRerollIds([]);
     setHazeTargetMode(false);
   }, [gameState?.turn.turnNumber, gameState?.phase]);
+
+  // Auto-close browsing modals (Compendium, Opponent Inspector, Rules) whenever an urgent reaction/choice triggers for us
+  const hasUrgentSelfPrompt = Boolean(
+    gameState &&
+      gameState.selfPlayerId &&
+      ((gameState.phase === 'AWAITING_COUNTERSPELL' &&
+        gameState.pendingAttack?.currentResponderId === gameState.selfPlayerId) ||
+        (gameState.phase === 'AWAITING_COMPANION_CHOICE' &&
+          gameState.pendingCompanionChoice?.playerId === gameState.selfPlayerId) ||
+        (gameState.phase === 'AWAITING_CERVO_TRIGGER' &&
+          gameState.pendingCervo?.attackerId === gameState.selfPlayerId)),
+  );
+
+  useEffect(() => {
+    if (hasUrgentSelfPrompt) {
+      setCompendiumOpen(false);
+      setInspectedOpponentId(null);
+      setRulesOpen(false);
+    }
+  }, [hasUrgentSelfPrompt]);
 
   if (!gameState || !lobby || lobby.status === 'LOBBY') {
     return (
@@ -107,12 +132,24 @@ export function App() {
               void joinRoom(code, name);
             }}
             onSelectCharacter={selectCharacter}
+            onSetExpansions={setExpansions}
             onAddBot={addBot}
             onRemoveBot={removeBot}
             onStartGame={() => startGame()}
             onLeaveRoom={leaveRoomLocal}
+            onOpenCompendium={() => setCompendiumOpen(true)}
+            onOpenRules={() => setRulesOpen(true)}
           />
         </div>
+        {compendiumOpen && (
+          <CardCompendiumModal onClose={() => setCompendiumOpen(false)} />
+        )}
+        {rulesOpen && (
+          <RulesModal
+            onClose={() => setRulesOpen(false)}
+            enabledExpansions={lobby?.enabledExpansions ?? []}
+          />
+        )}
         <ConnectionBanner connected={connected} reconnecting={reconnecting} />
         <ToastBanner toast={toast} offsetForBanner={!connected} />
       </>
@@ -137,16 +174,18 @@ export function App() {
     lobby.seats.find((s) => s.playerId === selfPlayerId)?.isHost,
   );
 
-  // Compute selectable target hexes when Haze Shadow Ability targeting is active
+  // Compute selectable target hexes when Haze, Frost, or Ashe Shadow Ability targeting is active
+  const shadowTargetPattern: RangePattern =
+    self?.characterId === 'HAZE' ? 'R0_1' : 'R1';
   const hazeSelectableHexes: HexId[] | null =
     hazeTargetMode && self
-      ? HEX_TILES.filter(
-          (t) =>
-            isHexInRange(self.hexId, t.id, 'R0_1') &&
-            gameState.players.some(
-              (p) => !p.eliminated && p.id !== self.id && p.hexId === t.id,
-            ),
-        ).map((t) => t.id)
+      ? gameState.activeHexIds.filter((hexId) => {
+          if (!isHexInRange(self.hexId, hexId, shadowTargetPattern)) return false;
+          if (self.characterId === 'ASHE') return true;
+          return gameState.players.some(
+            (p) => !p.eliminated && p.id !== self.id && p.hexId === hexId,
+          );
+        })
       : null;
 
   const handleHexClick = (hexId: HexId) => {
@@ -226,15 +265,30 @@ export function App() {
 
   const handleActivateShadowAbility = () => {
     if (!self || !isMyTurn) return;
-    if (self.characterId === 'FRILL' || self.characterId === 'KIT') {
+    if (
+      self.characterId === 'FRILL' ||
+      self.characterId === 'KIT' ||
+      self.characterId === 'TALON' ||
+      self.characterId === 'DREAD'
+    ) {
       void dispatchAction({ type: 'USE_SHADOW_ABILITY' });
     } else if (self.characterId === 'NUZZLE') {
       setNuzzleModalOpen(true);
-    } else if (self.characterId === 'HAZE') {
+    } else if (
+      self.characterId === 'HAZE' ||
+      self.characterId === 'FROST' ||
+      self.characterId === 'ASHE'
+    ) {
       setTravelMode(false);
       setRerollMode(false);
       setHazeTargetMode((v) => !v);
-      pushToast('info', 'Clicca sulla mappa una tessera esagono entro gittata R0-1 con avversari!');
+      const hint =
+        self.characterId === 'HAZE'
+          ? 'Clicca sulla mappa una tessera esagono entro gittata R0-1 con avversari!'
+          : self.characterId === 'FROST'
+            ? 'Clicca sulla mappa una tessera esagono adiacente con avversari da Congelare!'
+            : 'Clicca sulla mappa una tessera esagono adiacente da Bruciare!';
+      pushToast('info', hint);
     }
   };
 
@@ -281,7 +335,11 @@ export function App() {
 
         {/* Opponents Compact HUDs */}
         <div className="flex-1 min-w-0 flex justify-center">
-          <OpponentsHud state={gameState} selfPlayerId={selfPlayerId} />
+          <OpponentsHud
+            state={gameState}
+            selfPlayerId={selfPlayerId}
+            onInspectOpponent={(playerId) => setInspectedOpponentId(playerId)}
+          />
         </div>
 
         {/* Right Controls */}
@@ -293,6 +351,15 @@ export function App() {
             title={sfxMuted ? 'Attiva Effetti Sonori' : 'Disattiva Effetti Sonori'}
           >
             {sfxMuted ? <VolumeX className="w-4 h-4 text-rose-300" /> : <Volume2 className="w-4 h-4 text-emerald-300" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCompendiumOpen(true)}
+            className="px-3 py-2 rounded-xl bg-fuchsia-500/15 hover:bg-fuchsia-500/25 border border-fuchsia-400/40 text-xs font-bold text-fuchsia-100 flex items-center gap-1.5 cursor-pointer transition-all"
+            title="Apri l'Archivio Completo delle Carte"
+          >
+            <Library className="w-3.5 h-3.5 text-fuchsia-300" />
+            Carte ({totalCatalogCards})
           </button>
           <button
             type="button"
@@ -324,7 +391,7 @@ export function App() {
               travelMode={travelMode}
               previewRange={
                 hazeTargetMode && self
-                  ? { originHexId: self.hexId, pattern: 'R0_1', mode: 'haze' }
+                  ? { originHexId: self.hexId, pattern: shadowTargetPattern, mode: 'haze' }
                   : hoverRange
               }
               selectableTargetHexes={hazeSelectableHexes}
@@ -334,6 +401,7 @@ export function App() {
               onHexClick={handleHexClick}
               onMarketCardClick={handleMarketCardClick}
               onCounterspellDeckClick={() => handleMarketCardClick('DESERTO_POLVEROSO')}
+              onInspectOpponent={(playerId) => setInspectedOpponentId(playerId)}
             />
           </div>
 
@@ -372,6 +440,17 @@ export function App() {
               );
             }}
             onProtect={() => {
+              if (
+                self?.companion?.cardId === 'COMP_POLPO_OCCULTO' &&
+                getAdjacentHexIds(self.hexId, gameState.activeHexIds).some((hexId) =>
+                  gameState.players.some(
+                    (p) => !p.eliminated && p.id !== self.id && p.hexId === hexId,
+                  ),
+                )
+              ) {
+                setOctoProtectOpen(true);
+                return;
+              }
               void dispatchAction({ type: 'PROTECT' });
             }}
             onCollect={triggerCollect}
@@ -397,7 +476,6 @@ export function App() {
           onHoverAttackRange={setHoverRange}
           onSpellBookCardClick={handleSpellBookCardClick}
           onActivateShadowAbility={handleActivateShadowAbility}
-          onActivateCompanionAbility={(ability) => setCompanionModal(ability)}
         />
       </footer>
 
@@ -439,11 +517,11 @@ export function App() {
               onDispatch={(a) => void dispatchAction(a)}
             />
           )}
-          {companionModal && (
-            <CompanionAbilityModal
+          {octoProtectOpen && (
+            <OctoProtectModal
               state={gameState}
-              ability={companionModal}
-              onClose={() => setCompanionModal(null)}
+              selfPlayerId={selfPlayerId}
+              onClose={() => setOctoProtectOpen(false)}
               onDispatch={(a) => void dispatchAction(a)}
             />
           )}
@@ -460,7 +538,24 @@ export function App() {
         </>
       )}
 
-      {rulesOpen && <RulesModal onClose={() => setRulesOpen(false)} />}
+      {compendiumOpen && (
+        <CardCompendiumModal onClose={() => setCompendiumOpen(false)} />
+      )}
+      {inspectedOpponentId && (
+        <OpponentInspectorModal
+          state={gameState}
+          selfPlayerId={selfPlayerId}
+          inspectedPlayerId={inspectedOpponentId}
+          onSelectOpponent={(id) => setInspectedOpponentId(id)}
+          onClose={() => setInspectedOpponentId(null)}
+        />
+      )}
+      {rulesOpen && (
+        <RulesModal
+          onClose={() => setRulesOpen(false)}
+          enabledExpansions={gameState.enabledExpansions}
+        />
+      )}
 
       <VictoryOverlay
         state={gameState}

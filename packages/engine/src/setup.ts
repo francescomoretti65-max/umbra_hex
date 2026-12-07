@@ -2,14 +2,27 @@ import {
   buildDeckInstances,
   COMPANION_CARDS,
   COUNTERSPELL_CARDS,
+  filterCardsByExpansions,
   MAIN_DECK_CARDS,
 } from './cards.js';
-import { BASE_ACTION_POINTS, CHARACTER_BY_ID, MAX_HP } from './characters.js';
-import { HEX_BY_ID, MARKET_HEX_IDS } from './hex.js';
+import {
+  BASE_ACTION_POINTS,
+  CHARACTER_BY_ID,
+  getAvailableCharacters,
+  getMaxPlayersForExpansions,
+  MAX_HP,
+} from './characters.js';
+import {
+  getActiveHexIds,
+  getActiveMarketHexIds,
+  getAdjacentHexIds,
+  HEX_BY_ID,
+} from './hex.js';
 import { RESOURCE_LABELS_IT, rollInitialDice } from './resources.js';
 import { normalizeSeed, shuffle } from './rng.js';
 import type {
   CardInstance,
+  ExpansionId,
   FullGameState,
   GameEvent,
   GameSetupConfig,
@@ -38,8 +51,8 @@ export function appendEvent(
 }
 
 /**
- * Executes Phase 1 (roll 5 dice + start-of-turn hex trigger) for `activePlayerId`
- * and transitions directly into Phase 2 with 4 AP.
+ * Executes Phase 1 (roll 5 dice — or 4 if Stunned — + start-of-turn hex trigger)
+ * for `activePlayerId` and transitions directly into Phase 2 with 4 AP (or 5 AP with Idra Repentina).
  */
 export function startTurnPhase1(
   state: FullGameState,
@@ -64,7 +77,11 @@ export function startTurnPhase1(
   events = turnStarted.events;
   nextEventSeq = turnStarted.nextEventSeq;
 
-  const rolled = rollInitialDice(rngState);
+  const startedFrozen = activePlayer.frozen;
+  const startedStunned = activePlayer.stunned;
+  const diceCount = startedStunned ? 4 : 5;
+
+  const rolled = rollInitialDice(rngState, diceCount);
   rngState = rolled.nextRngState;
   const pool: PoolItem[] = [...rolled.items];
   let nextTokenSeq = 1;
@@ -73,7 +90,9 @@ export function startTurnPhase1(
   const diceEvt = appendEvent(events, nextEventSeq, turnNumber, {
     type: 'DICE_ROLLED',
     actorId: activePlayer.id,
-    message: `${activePlayer.name} tira i dadi: ${diceSummary}.`,
+    message: startedStunned
+      ? `${activePlayer.name} è Stordito e tira solo 4 dadi: ${diceSummary}.`
+      : `${activePlayer.name} tira i dadi: ${diceSummary}.`,
   });
   events = diceEvt.events;
   nextEventSeq = diceEvt.nextEventSeq;
@@ -111,24 +130,58 @@ export function startTurnPhase1(
     nextEventSeq = tokEvt.nextEventSeq;
   }
 
-  const players = state.players.map((p, idx) => (idx === playerIdx ? updatedPlayer : p));
-  const hasGufo = updatedPlayer.companion?.cardId === 'COMP_GUFO_DOMBRA';
+  // Ember Raptor (Molten Rock): start-of-turn Scorch an adjacent occupied hex (or clear a Scorch if none occupied)
+  let scorchedHexes: Partial<Record<HexId, 1 | 2>> = { ...state.scorchedHexes };
+  let players = state.players.map((p, idx) => (idx === playerIdx ? updatedPlayer : p));
+
+  if (updatedPlayer.companion?.cardId === 'COMP_RAPTOR_BRACE') {
+    const adjHexes = getAdjacentHexIds(updatedPlayer.hexId, state.activeHexIds);
+    const enemyAdjHex = adjHexes.find((h) =>
+      players.some((p) => !p.eliminated && p.id !== updatedPlayer.id && p.hexId === h),
+    );
+    if (enemyAdjHex && !scorchedHexes[enemyAdjHex]) {
+      scorchedHexes[enemyAdjHex] = 2;
+      const scorchEvt = appendEvent(events, nextEventSeq, turnNumber, {
+        type: 'HEX_SCORCHED',
+        actorId: updatedPlayer.id,
+        message: `Raptor Brace di ${updatedPlayer.name} applica Bruciatura su ${HEX_BY_ID[enemyAdjHex].name}!`,
+      });
+      events = scorchEvt.events;
+      nextEventSeq = scorchEvt.nextEventSeq;
+    } else {
+      const scorchedAdj = adjHexes.find((h) => scorchedHexes[h] !== undefined);
+      if (scorchedAdj) {
+        delete scorchedHexes[scorchedAdj];
+        const clrEvt = appendEvent(events, nextEventSeq, turnNumber, {
+          type: 'COMPANION_ABILITY_USED',
+          actorId: updatedPlayer.id,
+          message: `Raptor Brace di ${updatedPlayer.name} rimuove la Bruciatura da ${HEX_BY_ID[scorchedAdj].name}.`,
+        });
+        events = clrEvt.events;
+        nextEventSeq = clrEvt.nextEventSeq;
+      }
+    }
+  }
+
+  const hasIdra = updatedPlayer.companion?.cardId === 'COMP_IDRA_REPENTINA';
+  const startingAp = hasIdra ? BASE_ACTION_POINTS + 1 : BASE_ACTION_POINTS;
 
   return {
     ...state,
     rngState,
+    scorchedHexes,
     phase: 'PHASE_2',
     players,
     turn: {
       turnNumber,
       activePlayerId: activePlayer.id,
-      actionPoints: BASE_ACTION_POINTS,
+      actionPoints: startingAp,
       resourcePool: pool,
       castCardInstanceIdsThisTurn: [],
-      gufoFreeRerollAvailable: hasGufo,
-      idraUsedThisTurn: false,
-      falenaUsedThisTurn: false,
       nextTokenSeq,
+      startedFrozen,
+      startedStunned,
+      actionCountsThisTurn: {},
     },
     pendingAttack: null,
     pendingCervo: null,
@@ -139,10 +192,19 @@ export function startTurnPhase1(
 }
 
 export function createInitialGameState(config: GameSetupConfig): FullGameState {
-  if (config.players.length < 2 || config.players.length > 4) {
-    throw new Error('Umbra Hex requires between 2 and 4 players.');
+  const enabledExpansions: readonly ExpansionId[] = Array.from(
+    new Set(config.enabledExpansions ?? []),
+  );
+  const maxPlayers = getMaxPlayersForExpansions(enabledExpansions);
+  if (config.players.length < 2 || config.players.length > maxPlayers) {
+    throw new Error(
+      `Umbra Hex requires between 2 and ${maxPlayers} players for the selected expansions.`,
+    );
   }
 
+  const availableCharIds = new Set(
+    getAvailableCharacters(enabledExpansions).map((c) => c.id),
+  );
   const seenChars = new Set<string>();
   const seenIds = new Set<string>();
   for (const p of config.players) {
@@ -152,27 +214,39 @@ export function createInitialGameState(config: GameSetupConfig): FullGameState {
     if (seenChars.has(p.characterId)) {
       throw new Error(`Duplicate character selection: ${p.characterId}`);
     }
+    if (!availableCharIds.has(p.characterId)) {
+      throw new Error(
+        `Character ${p.characterId} is not unlocked by the enabled expansions.`,
+      );
+    }
     seenIds.add(p.id);
     seenChars.add(p.characterId);
   }
 
   let rngState = normalizeSeed(config.seed);
 
-  const mainShuffled = shuffle(buildDeckInstances(MAIN_DECK_CARDS, 'main'), rngState);
+  const activeMainDefs = filterCardsByExpansions(MAIN_DECK_CARDS, enabledExpansions);
+  const activeCompDefs = filterCardsByExpansions(COMPANION_CARDS, enabledExpansions);
+  const activeCtrDefs = filterCardsByExpansions(COUNTERSPELL_CARDS, enabledExpansions);
+
+  const mainShuffled = shuffle(buildDeckInstances(activeMainDefs, 'main'), rngState);
   rngState = mainShuffled.nextState;
   const mainDeck = [...mainShuffled.value];
 
-  const compShuffled = shuffle(buildDeckInstances(COMPANION_CARDS, 'comp'), rngState);
+  const compShuffled = shuffle(buildDeckInstances(activeCompDefs, 'comp'), rngState);
   rngState = compShuffled.nextState;
   const companionDeck = [...compShuffled.value];
 
-  const ctrShuffled = shuffle(buildDeckInstances(COUNTERSPELL_CARDS, 'ctr'), rngState);
+  const ctrShuffled = shuffle(buildDeckInstances(activeCtrDefs, 'ctr'), rngState);
   rngState = ctrShuffled.nextState;
   const counterspellDeck = [...ctrShuffled.value];
 
-  // Deal 5 face-up Market cards onto outer hexes except DESERTO_POLVEROSO
+  const activeHexIds = getActiveHexIds(enabledExpansions);
+  const marketHexIds = getActiveMarketHexIds(enabledExpansions);
+
+  // Deal face-up Market cards onto every non-center, non-Deserto-Polveroso outer hex
   const market: Partial<Record<HexId, CardInstance | null>> = {};
-  for (const hexId of MARKET_HEX_IDS) {
+  for (const hexId of marketHexIds) {
     market[hexId] = mainDeck.shift() ?? null;
   }
 
@@ -200,6 +274,10 @@ export function createInitialGameState(config: GameSetupConfig): FullGameState {
       eliminated: false,
       spellBook: [],
       companion: null,
+      frozen: false,
+      stunned: false,
+      fortifyCharges: 0,
+      asheReviveUsed: false,
     };
   });
 
@@ -209,6 +287,9 @@ export function createInitialGameState(config: GameSetupConfig): FullGameState {
   const baseState: FullGameState = {
     seed: normalizeSeed(config.seed),
     rngState,
+    enabledExpansions,
+    activeHexIds,
+    scorchedHexes: {},
     phase: 'PHASE_2',
     players,
     turnOrder,
@@ -218,10 +299,10 @@ export function createInitialGameState(config: GameSetupConfig): FullGameState {
       actionPoints: BASE_ACTION_POINTS,
       resourcePool: [],
       castCardInstanceIdsThisTurn: [],
-      gufoFreeRerollAvailable: false,
-      idraUsedThisTurn: false,
-      falenaUsedThisTurn: false,
       nextTokenSeq: 1,
+      startedFrozen: false,
+      startedStunned: false,
+      actionCountsThisTurn: {},
     },
     market,
     companionPortal,
